@@ -10,6 +10,8 @@ pub enum KeyAction {
     Qr,
     CycleTab,
     ToggleHelp,
+    FocusList,
+    FocusTabs,
     None,
 }
 
@@ -23,6 +25,8 @@ pub fn key_to_action(key: KeyEvent) -> KeyAction {
         KeyCode::Esc | KeyCode::Char('q') => KeyAction::Quit,
         KeyCode::Char('j') | KeyCode::Down => KeyAction::Next,
         KeyCode::Char('k') | KeyCode::Up => KeyAction::Prev,
+        KeyCode::Char('h') | KeyCode::Left => KeyAction::FocusList,
+        KeyCode::Char('l') | KeyCode::Right => KeyAction::FocusTabs,
         KeyCode::Char('r') => KeyAction::Rescan,
         KeyCode::Char('c') => KeyAction::Connect,
         KeyCode::Char('d') => KeyAction::Forget,

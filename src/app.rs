@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use crate::nm::{Network, SavedProfile};
 
@@ -6,6 +6,12 @@ use crate::nm::{Network, SavedProfile};
 pub enum Mode {
     Normal,
     PasswordPrompt { ssid: String, buffer: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    List,
+    Tabs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +43,9 @@ impl Tab {
     }
 }
 
+/// Cap on traffic history ring buffer. 60 samples × 250ms tick = 15s window.
+pub const TRAFFIC_HISTORY_CAP: usize = 60;
+
 pub struct App {
     pub networks: Vec<Network>,
     pub selected: usize,
@@ -46,6 +55,7 @@ pub struct App {
     pub is_scanning: bool,
     pub traffic: crate::traffic::TrafficSampler,
     pub traffic_last: crate::traffic::TrafficStats,
+    pub traffic_history: VecDeque<(u64, u64)>,
     pub qr_cache: Option<(String, String)>,
     pub mode: Mode,
     pub is_connecting: bool,
@@ -56,6 +66,9 @@ pub struct App {
     pub password_cache: HashMap<String, String>,
     /// Last traffic error string (for L2: only stomp status on transitions).
     pub last_traffic_error: Option<String>,
+    pub focus: Pane,
+    pub tick_count: u64,
+    pub ascii_mode: bool,
 }
 
 impl App {
@@ -73,12 +86,18 @@ impl App {
             is_scanning: false,
             traffic,
             traffic_last: crate::traffic::TrafficStats::default(),
+            traffic_history: VecDeque::with_capacity(TRAFFIC_HISTORY_CAP),
             qr_cache: None,
             mode: Mode::Normal,
             is_connecting: false,
             saved_profiles: Vec::new(),
             password_cache: HashMap::new(),
             last_traffic_error: None,
+            focus: Pane::List,
+            tick_count: 0,
+            ascii_mode: std::env::var("LAZYWIFI_ASCII")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false),
         }
     }
 
@@ -131,6 +150,23 @@ impl App {
 
     pub fn current(&self) -> Option<&Network> {
         self.networks.get(self.selected)
+    }
+
+    pub fn focus_list(&mut self) {
+        self.focus = Pane::List;
+    }
+
+    pub fn focus_tabs(&mut self) {
+        self.focus = Pane::Tabs;
+    }
+
+    /// Push a sample into the traffic ring buffer, evicting oldest beyond cap.
+    /// Invariant: `traffic_history.len() <= TRAFFIC_HISTORY_CAP` after call.
+    pub fn push_traffic_sample(&mut self, rx_bps: u64, tx_bps: u64) {
+        if self.traffic_history.len() == TRAFFIC_HISTORY_CAP {
+            self.traffic_history.pop_front();
+        }
+        self.traffic_history.push_back((rx_bps, tx_bps));
     }
 }
 
@@ -189,5 +225,27 @@ mod tests {
 
         app.set_networks(vec![net("X"), net("Y")]);
         assert_eq!(app.selected, 1);
+    }
+
+    #[test]
+    fn traffic_history_caps_at_60() {
+        let mut app = App::new();
+        for i in 0..200u64 {
+            app.push_traffic_sample(i, i * 2);
+        }
+        assert!(app.traffic_history.len() <= TRAFFIC_HISTORY_CAP);
+        assert_eq!(app.traffic_history.len(), TRAFFIC_HISTORY_CAP);
+        // newest preserved (oldest evicted)
+        assert_eq!(app.traffic_history.back(), Some(&(199u64, 398u64)));
+    }
+
+    #[test]
+    fn focus_toggles() {
+        let mut app = App::new();
+        assert_eq!(app.focus, Pane::List);
+        app.focus_tabs();
+        assert_eq!(app.focus, Pane::Tabs);
+        app.focus_list();
+        assert_eq!(app.focus, Pane::List);
     }
 }

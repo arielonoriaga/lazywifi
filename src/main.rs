@@ -195,14 +195,18 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                         }
                         KeyAction::CycleTab => app.cycle_tab(),
                         KeyAction::ToggleHelp => app.show_help = !app.show_help,
+                        KeyAction::FocusList => app.focus_list(),
+                        KeyAction::FocusTabs => app.focus_tabs(),
                         KeyAction::None => {}
                     }
                 }
             }
             _ = tick.tick() => {
+                app.tick_count = app.tick_count.wrapping_add(1);
                 match app.traffic.sample() {
                     Ok(stats) => {
                         app.traffic_last = stats;
+                        app.push_traffic_sample(stats.rx_bps, stats.tx_bps);
                         // L2: only clear status if it currently holds the prior traffic error.
                         if let Some(prev) = app.last_traffic_error.take() {
                             let prev_status = format!("traffic: {prev}");

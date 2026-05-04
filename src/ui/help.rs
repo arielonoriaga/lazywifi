@@ -1,25 +1,61 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-const HELP: &str = "\
- lazywifi — keys
+use super::theme;
+use crate::app::App;
 
- q          quit
- j / Down   next network
- k / Up     previous network
- r          rescan
- c          connect (stub)
- d          forget (stub)
- Q          QR panel
- Tab        cycle right pane
- ?          toggle this help
-";
+const ENTRIES: &[(&str, &str)] = &[
+    ("q / Esc", "quit"),
+    ("j / Down", "next network"),
+    ("k / Up", "previous network"),
+    ("h / Left", "focus list"),
+    ("l / Right", "focus tabs"),
+    ("r", "rescan"),
+    ("c", "connect"),
+    ("d", "forget"),
+    ("Q", "QR panel"),
+    ("Tab", "cycle right pane tabs"),
+    ("?", "toggle this help"),
+];
 
-pub fn render(f: &mut Frame, area: Rect) {
-    let area = centered(60, 50, area);
+pub fn render(f: &mut Frame, _app: &App, area: Rect) {
+    let area = centered(60, 60, area);
     f.render_widget(Clear, area);
-    let p = Paragraph::new(HELP).block(Block::default().borders(Borders::ALL).title(" Help "));
+
+    let key_st = Style::default()
+        .fg(theme::KEY)
+        .add_modifier(Modifier::BOLD);
+    let val_st = Style::default().fg(theme::VALUE);
+
+    let key_width = ENTRIES.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
+
+    let mut lines: Vec<Line> = vec![Line::from("")];
+    for (k, d) in ENTRIES {
+        let pad = " ".repeat(key_width - k.len() + 2);
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled((*k).to_string(), key_st),
+            Span::raw(pad),
+            Span::styled((*d).to_string(), val_st),
+        ]));
+    }
+
+    let title = Span::styled(
+        "  Help ",
+        Style::default()
+            .fg(theme::ACCENT)
+            .add_modifier(Modifier::BOLD),
+    );
+    let p = Paragraph::new(lines).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::FOCUSED))
+            .title(title),
+    );
     f.render_widget(p, area);
 }
 

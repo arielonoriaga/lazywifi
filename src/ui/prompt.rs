@@ -1,13 +1,78 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-pub fn draw(f: &mut Frame, area: Rect, title: &str, masked_buffer: &str) {
-    let area = centered(60, 20, area);
+use super::theme;
+use crate::app::App;
+
+pub fn draw(f: &mut Frame, app: &App, area: Rect, ssid: &str, masked_buffer: &str) {
+    let area = centered(60, 25, area);
     f.render_widget(Clear, area);
-    let body = format!("\n {masked_buffer}_\n\n Enter: connect · Esc: cancel ");
-    let p = Paragraph::new(body)
-        .block(Block::default().borders(Borders::ALL).title(format!(" {title} ")));
+
+    // Blink cursor at end based on tick count (advance every ~500ms).
+    let cursor = if (app.tick_count / 2) % 2 == 0 { "_" } else { " " };
+
+    let input_line = Line::from(vec![
+        Span::raw(" "),
+        Span::styled(
+            format!("{masked_buffer}{cursor}"),
+            Style::default()
+                .fg(theme::VALUE)
+                .bg(theme::INPUT_BG),
+        ),
+    ]);
+
+    let hint = Line::from(vec![
+        Span::raw(" "),
+        Span::styled(
+            "Enter",
+            Style::default()
+                .fg(theme::KEY)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" connect  ", Style::default().fg(theme::VALUE)),
+        Span::styled(
+            "Esc",
+            Style::default()
+                .fg(theme::KEY)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" cancel", Style::default().fg(theme::VALUE)),
+    ]);
+
+    let body = vec![Line::from(""), input_line, Line::from(""), hint];
+
+    let title = Line::from(vec![
+        Span::raw(" "),
+        Span::styled(
+            theme::connect_glyph(app.ascii_mode),
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+        Span::styled(
+            "Connect to ",
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            ssid.to_string(),
+            Style::default().fg(theme::VALUE).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+    ]);
+
+    let p = Paragraph::new(body).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::FOCUSED))
+            .title(title),
+    );
     f.render_widget(p, area);
 }
 

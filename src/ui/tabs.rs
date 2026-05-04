@@ -1,10 +1,11 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Tabs};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Sparkline, Tabs};
 use ratatui::Frame;
 
-use crate::app::{App, Tab};
+use super::theme;
+use crate::app::{App, Pane, Tab};
 
 pub fn render(f: &mut Frame, app: &App, area: Rect) {
     let layout = Layout::default()
@@ -12,57 +13,191 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
         .constraints([Constraint::Length(3), Constraint::Min(1)])
         .split(area);
 
+    let border_color = if app.focus == Pane::Tabs {
+        theme::FOCUSED
+    } else {
+        theme::UNFOCUSED
+    };
+
     let titles: Vec<Line> = Tab::ALL
         .iter()
-        .map(|t| Line::from(Span::raw(t.title())))
+        .map(|t| Line::from(Span::styled(
+            format!(" {} ", t.title()),
+            Style::default().fg(theme::UNFOCUSED),
+        )))
         .collect();
     let tabs = Tabs::new(titles)
         .select(app.tab.index())
-        .block(Block::default().borders(Borders::ALL))
-        .highlight_style(Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED));
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(border_color)),
+        )
+        .style(Style::default().bg(theme::TABS_BG))
+        .highlight_style(
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+        );
     f.render_widget(tabs, layout[0]);
 
-    let body_block = Block::default().borders(Borders::ALL);
+    let body_block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(border_color));
     let body_area = layout[1];
 
     match app.tab {
-        Tab::Details => {
-            let txt = match app.current() {
-                Some(n) => {
-                    let saved = match n.saved {
-                        Some(true) => "yes",
-                        Some(false) => "no",
-                        None => "unknown",
-                    };
-                    format!(
-                        "SSID:     {}\nSignal:   {}%\nSecurity: {}\nIn use:   {}\nSaved:    {}",
-                        n.ssid, n.signal, n.security, n.in_use, saved
-                    )
-                }
-                None => "(no network selected)".into(),
-            };
-            f.render_widget(Paragraph::new(txt).block(body_block), body_area);
-        }
-        Tab::Qr => {
-            let txt = match (app.current(), &app.qr_cache) {
-                (Some(n), Some((ssid, ansi))) if ssid == &n.ssid => ansi.clone(),
-                (Some(n), _) => format!("press Q to generate QR for {}", n.ssid),
-                (None, _) => "(no network selected)".into(),
-            };
-            f.render_widget(Paragraph::new(txt).block(body_block), body_area);
-        }
-        Tab::Traffic => {
-            let txt = format!(
-                "rx: {} B/s   tx: {} B/s",
-                app.traffic_last.rx_bps, app.traffic_last.tx_bps
-            );
-            f.render_widget(Paragraph::new(txt).block(body_block), body_area);
-        }
+        Tab::Details => render_details(f, app, body_area, body_block),
+        Tab::Qr => render_qr(f, app, body_area, body_block),
+        Tab::Traffic => render_traffic(f, app, body_area, body_block),
         Tab::Logs => {
             f.render_widget(
-                Paragraph::new("(no logs yet)").block(body_block),
+                Paragraph::new(Span::styled(
+                    "(no logs yet)",
+                    Style::default().fg(theme::UNFOCUSED),
+                ))
+                .block(body_block),
                 body_area,
             );
         }
     }
+}
+
+fn render_details(f: &mut Frame, app: &App, area: Rect, block: Block) {
+    let key_st = Style::default().fg(theme::KEY).add_modifier(Modifier::BOLD);
+    let val_st = Style::default().fg(theme::VALUE);
+    let err_st = Style::default().fg(theme::ERR);
+    let ok_st = Style::default().fg(theme::OK).add_modifier(Modifier::BOLD);
+
+    let lines: Vec<Line> = match app.current() {
+        Some(n) => {
+            let saved = match n.saved {
+                Some(true) => ("yes", val_st),
+                Some(false) => ("no", val_st),
+                None => ("unknown", err_st),
+            };
+            let in_use_marker = if n.in_use {
+                Span::styled(
+                    format!("{} ", theme::in_use_glyph(app.ascii_mode)),
+                    ok_st,
+                )
+            } else {
+                Span::raw("")
+            };
+            let in_use_text = if n.in_use {
+                Span::styled("yes", ok_st)
+            } else {
+                Span::styled("no", val_st)
+            };
+            vec![
+                Line::from(vec![
+                    Span::styled("SSID:     ", key_st),
+                    Span::styled(n.ssid.clone(), val_st),
+                ]),
+                Line::from(vec![
+                    Span::styled("Signal:   ", key_st),
+                    Span::styled(
+                        format!("{}%", n.signal),
+                        Style::default().fg(theme::signal_color(n.signal)),
+                    ),
+                ]),
+                Line::from(vec![
+                    Span::styled("Security: ", key_st),
+                    Span::styled(n.security.clone(), val_st),
+                ]),
+                Line::from(vec![
+                    Span::styled("In use:   ", key_st),
+                    in_use_marker,
+                    in_use_text,
+                ]),
+                Line::from(vec![
+                    Span::styled("Saved:    ", key_st),
+                    Span::styled(saved.0, saved.1),
+                ]),
+            ]
+        }
+        None => vec![Line::from(Span::styled(
+            "(no network selected)",
+            Style::default().fg(theme::UNFOCUSED),
+        ))],
+    };
+    f.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+fn render_qr(f: &mut Frame, app: &App, area: Rect, block: Block) {
+    let title = match app.current() {
+        Some(n) => format!(" {} QR — {} ", theme::qr_glyph(app.ascii_mode), n.ssid),
+        None => format!(" {} QR ", theme::qr_glyph(app.ascii_mode)),
+    };
+    let block = block.title(Span::styled(
+        title,
+        Style::default()
+            .fg(theme::ACCENT)
+            .add_modifier(Modifier::BOLD),
+    ));
+    let txt = match (app.current(), &app.qr_cache) {
+        (Some(n), Some((ssid, ansi))) if ssid == &n.ssid => ansi.clone(),
+        (Some(n), _) => format!("press Q to generate QR for {}", n.ssid),
+        (None, _) => "(no network selected)".into(),
+    };
+    f.render_widget(Paragraph::new(txt).block(block), area);
+}
+
+fn render_traffic(f: &mut Frame, app: &App, area: Rect, block: Block) {
+    let rx_now = app.traffic_last.rx_bps;
+    let tx_now = app.traffic_last.tx_bps;
+    let title = format!(
+        " {} {} \u{2193}   {} \u{2191} ",
+        theme::connect_glyph(app.ascii_mode),
+        theme::human_bps(rx_now),
+        theme::human_bps(tx_now),
+    );
+    let titled = block.title(Span::styled(
+        title,
+        Style::default()
+            .fg(theme::ACCENT)
+            .add_modifier(Modifier::BOLD),
+    ));
+    let inner = titled.inner(area);
+    f.render_widget(titled, area);
+
+    if inner.height < 2 {
+        return;
+    }
+
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(inner);
+
+    let rx_data: Vec<u64> = app.traffic_history.iter().map(|(r, _)| *r).collect();
+    let tx_data: Vec<u64> = app.traffic_history.iter().map(|(_, t)| *t).collect();
+
+    let rx_spark = Sparkline::default()
+        .block(
+            Block::default()
+                .borders(Borders::NONE)
+                .title(Span::styled(
+                    format!(" rx {} ", theme::human_bps(rx_now)),
+                    Style::default().fg(theme::RX).add_modifier(Modifier::BOLD),
+                )),
+        )
+        .data(&rx_data)
+        .style(Style::default().fg(theme::RX));
+    f.render_widget(rx_spark, rows[0]);
+
+    let tx_spark = Sparkline::default()
+        .block(
+            Block::default()
+                .borders(Borders::NONE)
+                .title(Span::styled(
+                    format!(" tx {} ", theme::human_bps(tx_now)),
+                    Style::default().fg(theme::TX).add_modifier(Modifier::BOLD),
+                )),
+        )
+        .data(&tx_data)
+        .style(Style::default().fg(theme::TX));
+    f.render_widget(tx_spark, rows[1]);
 }
