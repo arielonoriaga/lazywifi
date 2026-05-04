@@ -173,7 +173,13 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                             let ssid = app.current().map(|n| n.ssid.clone());
                             if let Some(ssid) = ssid {
                                 match nm::forget(&ssid).await {
-                                    Ok(()) => app.status = format!("forgot: {ssid}"),
+                                    Ok(()) => {
+                                        app.status = format!("forgot: {ssid}");
+                                        if !app.is_scanning {
+                                            app.is_scanning = true;
+                                            spawn_scan(tx.clone());
+                                        }
+                                    }
                                     Err(e) => app.status = format!("forget: {e}"),
                                 }
                             } else {
