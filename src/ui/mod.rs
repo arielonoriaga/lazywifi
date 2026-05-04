@@ -1,5 +1,6 @@
 mod help;
 mod list;
+mod prompt;
 mod tabs;
 
 use ratatui::layout::{Constraint, Direction, Layout};
@@ -7,7 +8,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 
-use crate::app::App;
+use crate::app::{App, Mode};
 
 pub fn draw(f: &mut Frame, app: &App) {
     let outer = Layout::default()
@@ -19,7 +20,8 @@ pub fn draw(f: &mut Frame, app: &App) {
         ])
         .split(f.area());
 
-    let status = Paragraph::new(format!(" lazywifi  ─  {}", app.status))
+    let prefix = if app.is_connecting { "[connecting…] " } else { "" };
+    let status = Paragraph::new(format!(" lazywifi  ─  {prefix}{}", app.status))
         .style(Style::default().add_modifier(Modifier::BOLD));
     f.render_widget(status, outer[0]);
 
@@ -37,5 +39,11 @@ pub fn draw(f: &mut Frame, app: &App) {
 
     if app.show_help {
         help::render(f, f.area());
+    }
+
+    if let Mode::PasswordPrompt { ssid, buffer } = &app.mode {
+        let masked: String = "•".repeat(buffer.chars().count());
+        let title = format!("Connect to {ssid}");
+        prompt::draw(f, f.area(), &title, &masked);
     }
 }

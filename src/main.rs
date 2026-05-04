@@ -9,7 +9,7 @@ use std::io;
 use std::time::Duration;
 
 use anyhow::Result;
-use crossterm::event::{Event, EventStream, KeyEventKind};
+use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -20,7 +20,7 @@ use ratatui::Terminal;
 use tokio::sync::mpsc;
 use tokio::time::interval;
 
-use crate::app::{App, Tab};
+use crate::app::{App, Mode, Tab};
 use crate::keys::{key_to_action, KeyAction};
 
 // Cadence for traffic counter refresh; 250ms keeps bps readout responsive without burning cycles.
@@ -65,6 +65,66 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
             maybe_event = events.next() => {
                 if let Some(Ok(Event::Key(key))) = maybe_event {
                     if key.kind != KeyEventKind::Press { continue; }
+                    // Modal input: password prompt eats keys before normal keymap.
+                    if matches!(app.mode, Mode::PasswordPrompt { .. }) {
+                        let ctrl_c = key.modifiers.contains(KeyModifiers::CONTROL)
+                            && matches!(key.code, KeyCode::Char('c'));
+                        match key.code {
+                            KeyCode::Esc => {
+                                if let Mode::PasswordPrompt { buffer, .. } = &mut app.mode {
+                                    buffer.clear();
+                                }
+                                app.mode = Mode::Normal;
+                                app.status = "connect: cancelled".into();
+                            }
+                            _ if ctrl_c => {
+                                if let Mode::PasswordPrompt { buffer, .. } = &mut app.mode {
+                                    buffer.clear();
+                                }
+                                app.mode = Mode::Normal;
+                                app.status = "connect: cancelled".into();
+                            }
+                            KeyCode::Enter => {
+                                // Take the buffer out so we don't keep the password in memory longer.
+                                // NOTE: best-effort zeroization — String allocations may still leave
+                                // residue in heap pages. v1 does not pull in `zeroize`.
+                                let (ssid, mut buffer) = match std::mem::replace(&mut app.mode, Mode::Normal) {
+                                    Mode::PasswordPrompt { ssid, buffer } => (ssid, buffer),
+                                    _ => unreachable!(),
+                                };
+                                app.is_connecting = true;
+                                // v1 tradeoff: blocking await in keypress handler. The TUI is
+                                // briefly unresponsive during nmcli connect (a few seconds).
+                                // Acceptable for v1; revisit with a oneshot if it bites.
+                                let result = nm::connect(&ssid, Some(&buffer)).await;
+                                buffer.clear();
+                                let _ = buffer; // shadow drop
+                                app.is_connecting = false;
+                                match result {
+                                    Ok(()) => {
+                                        app.status = format!("connected: {ssid}");
+                                        if !app.is_scanning {
+                                            app.is_scanning = true;
+                                            spawn_scan(tx.clone());
+                                        }
+                                    }
+                                    Err(e) => app.status = format!("connect: {e}"),
+                                }
+                            }
+                            KeyCode::Backspace => {
+                                if let Mode::PasswordPrompt { buffer, .. } = &mut app.mode {
+                                    buffer.pop();
+                                }
+                            }
+                            KeyCode::Char(c) => {
+                                if let Mode::PasswordPrompt { buffer, .. } = &mut app.mode {
+                                    buffer.push(c);
+                                }
+                            }
+                            _ => {}
+                        }
+                        continue;
+                    }
                     match key_to_action(key) {
                         KeyAction::Quit => break,
                         KeyAction::Next => app.next(),
@@ -79,14 +139,34 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                             }
                         }
                         KeyAction::Connect => {
-                            let ssid = app.current().map(|n| n.ssid.clone());
-                            if let Some(ssid) = ssid {
-                                match nm::connect(&ssid, None).await {
-                                    Ok(()) => app.status = format!("connected: {ssid}"),
-                                    Err(e) => app.status = format!("connect: {e}"),
+                            match app.current() {
+                                Some(n) => {
+                                    let ssid = n.ssid.clone();
+                                    let security = n.security.clone();
+                                    let open = security.is_empty() || security == "--";
+                                    if open {
+                                        app.is_connecting = true;
+                                        let result = nm::connect(&ssid, None).await;
+                                        app.is_connecting = false;
+                                        match result {
+                                            Ok(()) => {
+                                                app.status = format!("connected: {ssid}");
+                                                if !app.is_scanning {
+                                                    app.is_scanning = true;
+                                                    spawn_scan(tx.clone());
+                                                }
+                                            }
+                                            Err(e) => app.status = format!("connect: {e}"),
+                                        }
+                                    } else {
+                                        app.mode = Mode::PasswordPrompt {
+                                            ssid: ssid.clone(),
+                                            buffer: String::new(),
+                                        };
+                                        app.status = format!("password for {ssid}");
+                                    }
                                 }
-                            } else {
-                                app.status = "connect: no network selected".into();
+                                None => app.status = "connect: no network selected".into(),
                             }
                         }
                         KeyAction::Forget => {

@@ -1,5 +1,11 @@
 use crate::nm::Network;
 
+#[derive(Debug, Clone)]
+pub enum Mode {
+    Normal,
+    PasswordPrompt { ssid: String, buffer: String },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Details,
@@ -39,6 +45,8 @@ pub struct App {
     pub traffic: crate::traffic::TrafficSampler,
     pub traffic_last: crate::traffic::TrafficStats,
     pub qr_cache: Option<(String, String)>,
+    pub mode: Mode,
+    pub is_connecting: bool,
 }
 
 impl App {
@@ -57,6 +65,8 @@ impl App {
             traffic,
             traffic_last: crate::traffic::TrafficStats::default(),
             qr_cache: None,
+            mode: Mode::Normal,
+            is_connecting: false,
         }
     }
 

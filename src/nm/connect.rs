@@ -1,8 +1,21 @@
 use anyhow::{anyhow, Result};
+use tokio::process::Command;
 
-pub async fn connect(_ssid: &str, _password: Option<&str>) -> Result<()> {
-    // TODO: nmcli dev wifi connect <ssid> password <pwd>
-    Err(anyhow!("nm::connect not implemented"))
+pub async fn connect(ssid: &str, password: Option<&str>) -> Result<()> {
+    let mut cmd = Command::new("nmcli");
+    cmd.args(["dev", "wifi", "connect", ssid]);
+    if let Some(pw) = password {
+        cmd.arg("password").arg(pw);
+    }
+    let output = cmd
+        .output()
+        .await
+        .map_err(|e| anyhow!("failed to spawn nmcli: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(anyhow!("nmcli connect failed: {}", stderr.trim()));
+    }
+    Ok(())
 }
 
 #[allow(dead_code)]
@@ -11,7 +24,15 @@ pub async fn disconnect(_ssid: &str) -> Result<()> {
     Err(anyhow!("nm::disconnect not implemented"))
 }
 
-pub async fn forget(_ssid: &str) -> Result<()> {
-    // TODO: nmcli con delete <ssid>
-    Err(anyhow!("nm::forget not implemented"))
+pub async fn forget(ssid: &str) -> Result<()> {
+    let output = Command::new("nmcli")
+        .args(["con", "delete", ssid])
+        .output()
+        .await
+        .map_err(|e| anyhow!("failed to spawn nmcli: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(anyhow!("nmcli con delete failed: {}", stderr.trim()));
+    }
+    Ok(())
 }
