@@ -1,3 +1,4 @@
+mod confirm;
 mod help;
 mod list;
 mod prompt;
@@ -37,9 +38,15 @@ pub fn draw(f: &mut Frame, app: &App) {
         help::render(f, app, f.area());
     }
 
-    if let Mode::PasswordPrompt { ssid, buffer } = &app.mode {
-        let masked: String = "\u{2022}".repeat(buffer.chars().count());
-        prompt::draw(f, app, f.area(), ssid, &masked);
+    match &app.mode {
+        Mode::PasswordPrompt { ssid, buffer } => {
+            let masked: String = "\u{2022}".repeat(buffer.chars().count());
+            prompt::draw(f, app, f.area(), ssid, &masked);
+        }
+        Mode::ConfirmDelete { name } => {
+            confirm::draw(f, app, f.area(), name);
+        }
+        Mode::Normal => {}
     }
 }
 
@@ -69,6 +76,21 @@ fn render_status(f: &mut Frame, app: &App, area: ratatui::layout::Rect) {
         format!("{prefix}{}", app.status),
         style,
     ));
+
+    // Iface badge on the right side of status bar.
+    if let Some(name) = &app.iface_name {
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(
+            theme::iface_kind_glyph(app.iface_kind, app.ascii_mode).to_string(),
+            Style::default().fg(theme::INFO),
+        ));
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(
+            name.clone(),
+            Style::default().fg(theme::VALUE),
+        ));
+    }
+
     let p = Paragraph::new(Line::from(spans)).style(Style::default());
     f.render_widget(p, area);
 }
@@ -94,6 +116,10 @@ fn render_hint(f: &mut Frame, _app: &App, area: ratatui::layout::Rect) {
     spans.extend(pair("c", "connect"));
     spans.push(sep.clone());
     spans.extend(pair("d", "forget"));
+    spans.push(sep.clone());
+    spans.extend(pair("w", "wifi"));
+    spans.push(sep.clone());
+    spans.extend(pair("u/D/x", "up/down/del"));
     spans.push(sep.clone());
     spans.extend(pair("Q", "qr"));
     spans.push(sep.clone());

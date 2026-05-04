@@ -1,5 +1,7 @@
 use ratatui::style::{Color, Modifier, Style};
 
+use crate::nm::{ConnState, IfaceKind};
+
 pub const FOCUSED: Color = Color::Cyan;
 pub const UNFOCUSED: Color = Color::DarkGray;
 pub const ACCENT: Color = Color::Magenta;
@@ -38,6 +40,12 @@ const NF_WARN: &str = "\u{F0026}"; // 󰀦 alert
 const NF_CONNECT: &str = "\u{F06A9}"; // 󰚩 link / plug
 const NF_DISCONNECT: &str = "\u{F0AAB}"; // 󰪫 link-off
 const NF_QR: &str = "\u{F0432}"; // 󰐲 qrcode
+const NF_WIFI: &str = "\u{F0928}"; //  wifi-strength-4 (used as type glyph)
+const NF_WIFI_OFF: &str = "\u{F092A}"; // 󰤪 wifi-off / wifi-strength-off
+const NF_ETHERNET: &str = "\u{F0200}"; // 󰈀 ethernet
+const NF_VPN: &str = "\u{F0582}"; // 󰖂 vpn (verified MDI codepoint)
+const NF_TUNNEL: &str = "\u{F0201}"; // 󰈁 ethernet-cable / tunnel-ish
+const NF_BRIDGE: &str = "\u{F040D}"; // 󰐍 bridge / network
 
 pub fn signal_color(signal: u8) -> Color {
     match signal {
@@ -161,6 +169,61 @@ pub fn status_style(status: &str, scanning: bool, connecting: bool) -> Style {
     Style::default().fg(INFO)
 }
 
+/// Glyph for an iface kind, used in status bar and traffic title.
+pub fn iface_kind_glyph(kind: IfaceKind, ascii: bool) -> &'static str {
+    if ascii {
+        return match kind {
+            IfaceKind::Wifi => "[wifi]",
+            IfaceKind::Ethernet => "[eth]",
+            IfaceKind::Other => "[net]",
+        };
+    }
+    match kind {
+        IfaceKind::Wifi => NF_WIFI,
+        IfaceKind::Ethernet => NF_ETHERNET,
+        IfaceKind::Other => NF_TUNNEL,
+    }
+}
+
+pub fn wifi_off_glyph(ascii: bool) -> &'static str {
+    if ascii {
+        "[off]"
+    } else {
+        NF_WIFI_OFF
+    }
+}
+
+/// Glyph for a connection profile TYPE (nmcli's `con show` TYPE field).
+pub fn conn_type_glyph(kind: &str, ascii: bool) -> &'static str {
+    if ascii {
+        return match kind {
+            "802-11-wireless" => "[wifi]",
+            "802-3-ethernet" => "[eth]",
+            "vpn" | "wireguard" => "[vpn]",
+            "tun" => "[tun]",
+            "bridge" | "bond" => "[br]",
+            _ => "[net]",
+        };
+    }
+    match kind {
+        "802-11-wireless" => NF_WIFI,
+        "802-3-ethernet" => NF_ETHERNET,
+        "vpn" | "wireguard" => NF_VPN,
+        "tun" => NF_TUNNEL,
+        "bridge" | "bond" => NF_BRIDGE,
+        _ => NF_TUNNEL,
+    }
+}
+
+pub fn conn_state_style(state: ConnState) -> Style {
+    match state {
+        ConnState::Activated => Style::default().fg(OK).add_modifier(Modifier::BOLD),
+        ConnState::Activating | ConnState::Deactivating => Style::default().fg(WARN),
+        ConnState::Deactivated => Style::default().fg(UNFOCUSED),
+        ConnState::Unknown => Style::default().fg(UNFOCUSED),
+    }
+}
+
 pub fn human_bps(bps: u64) -> String {
     const KB: u64 = 1024;
     const MB: u64 = KB * 1024;
@@ -227,6 +290,25 @@ mod tests {
         let a = spinner(0);
         let b = spinner(SPINNER_FRAMES.len() as u64);
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn conn_state_style_mapping() {
+        assert_eq!(conn_state_style(ConnState::Activated).fg, Some(OK));
+        assert!(conn_state_style(ConnState::Activated)
+            .add_modifier
+            .contains(Modifier::BOLD));
+        assert_eq!(conn_state_style(ConnState::Activating).fg, Some(WARN));
+        assert_eq!(conn_state_style(ConnState::Deactivating).fg, Some(WARN));
+        assert_eq!(conn_state_style(ConnState::Deactivated).fg, Some(UNFOCUSED));
+        assert_eq!(conn_state_style(ConnState::Unknown).fg, Some(UNFOCUSED));
+    }
+
+    #[test]
+    fn iface_kind_glyph_ascii_fallback() {
+        assert_eq!(iface_kind_glyph(IfaceKind::Wifi, true), "[wifi]");
+        assert_eq!(iface_kind_glyph(IfaceKind::Ethernet, true), "[eth]");
+        assert_eq!(iface_kind_glyph(IfaceKind::Other, true), "[net]");
     }
 
     #[test]

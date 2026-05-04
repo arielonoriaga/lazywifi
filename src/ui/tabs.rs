@@ -1,7 +1,7 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Sparkline, Tabs};
+use ratatui::widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph, Sparkline, Tabs};
 use ratatui::Frame;
 
 use super::theme;
@@ -50,6 +50,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
 
     match app.tab {
         Tab::Details => render_details(f, app, body_area, body_block),
+        Tab::Connections => render_connections(f, app, body_area, body_block),
         Tab::Qr => render_qr(f, app, body_area, body_block),
         Tab::Traffic => render_traffic(f, app, body_area, body_block),
         Tab::Logs => {
@@ -126,6 +127,88 @@ fn render_details(f: &mut Frame, app: &App, area: Rect, block: Block) {
     f.render_widget(Paragraph::new(lines).block(block), area);
 }
 
+fn render_connections(f: &mut Frame, app: &App, area: Rect, block: Block) {
+    let title = Span::styled(
+        " Connections ",
+        Style::default()
+            .fg(theme::ACCENT)
+            .add_modifier(Modifier::BOLD),
+    );
+    let block = block.title(title);
+
+    if app.connections.is_empty() {
+        let msg = if app.is_loading_conns {
+            "loading…"
+        } else {
+            "(no connection profiles)"
+        };
+        f.render_widget(
+            Paragraph::new(Span::styled(msg, Style::default().fg(theme::UNFOCUSED)))
+                .block(block),
+            area,
+        );
+        return;
+    }
+
+    let key_st = Style::default().fg(theme::KEY).add_modifier(Modifier::BOLD);
+    let val_st = Style::default().fg(theme::VALUE);
+    let dim_st = Style::default().fg(theme::UNFOCUSED);
+
+    let max_name = app
+        .connections
+        .iter()
+        .map(|c| c.name.chars().count())
+        .max()
+        .unwrap_or(8)
+        .clamp(8, 28);
+
+    let items: Vec<ListItem> = app
+        .connections
+        .iter()
+        .map(|c| {
+            let glyph = theme::conn_type_glyph(&c.kind, app.ascii_mode);
+            let state_st = theme::conn_state_style(c.state);
+            let device_span = if c.device.is_empty() {
+                Span::styled("--", dim_st)
+            } else {
+                Span::styled(c.device.clone(), val_st)
+            };
+            let name_disp = pad_to(&c.name, max_name);
+            ListItem::new(Line::from(vec![
+                Span::styled(format!("{glyph} "), key_st),
+                Span::styled(name_disp, val_st),
+                Span::raw(" "),
+                device_span,
+                Span::raw(" "),
+                Span::styled(c.state.label().to_string(), state_st),
+            ]))
+        })
+        .collect();
+
+    let mut state = ListState::default();
+    state.select(Some(app.conn_selected.min(app.connections.len().saturating_sub(1))));
+
+    let list = List::new(items)
+        .block(block)
+        .highlight_style(
+            Style::default()
+                .bg(theme::SELECTION_BG)
+                .fg(theme::SELECTION_FG)
+                .add_modifier(Modifier::BOLD),
+        )
+        .highlight_symbol("> ");
+    f.render_stateful_widget(list, area, &mut state);
+}
+
+fn pad_to(s: &str, n: usize) -> String {
+    let len = s.chars().count();
+    if len >= n {
+        s.chars().take(n).collect()
+    } else {
+        format!("{s}{}", " ".repeat(n - len))
+    }
+}
+
 fn render_qr(f: &mut Frame, app: &App, area: Rect, block: Block) {
     let title = match app.current() {
         Some(n) => format!(" {} QR — {} ", theme::qr_glyph(app.ascii_mode), n.ssid),
@@ -148,11 +231,18 @@ fn render_qr(f: &mut Frame, app: &App, area: Rect, block: Block) {
 fn render_traffic(f: &mut Frame, app: &App, area: Rect, block: Block) {
     let rx_now = app.traffic_last.rx_bps;
     let tx_now = app.traffic_last.tx_bps;
+    let kind_glyph = theme::iface_kind_glyph(app.iface_kind, app.ascii_mode);
+    let iface_label = match &app.iface_name {
+        Some(n) => format!(" on {n}"),
+        None => " (no iface)".to_string(),
+    };
     let title = format!(
-        " {} {} \u{2193}   {} \u{2191} ",
+        " {} {} \u{2193}   {} \u{2191} {} {}",
         theme::connect_glyph(app.ascii_mode),
         theme::human_bps(rx_now),
         theme::human_bps(tx_now),
+        kind_glyph,
+        iface_label.trim_start(),
     );
     let titled = block.title(Span::styled(
         title,

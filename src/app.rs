@@ -1,11 +1,14 @@
 use std::collections::{HashMap, VecDeque};
+use std::time::Instant;
 
-use crate::nm::{Network, SavedProfile};
+use crate::nm::{ConnProfile, IfaceKind, Network, SavedProfile};
 
 #[derive(Debug, Clone)]
 pub enum Mode {
     Normal,
     PasswordPrompt { ssid: String, buffer: String },
+    /// Yes/no overlay for destructive connection profile actions.
+    ConfirmDelete { name: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,13 +20,20 @@ pub enum Pane {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Details,
+    Connections,
     Qr,
     Traffic,
     Logs,
 }
 
 impl Tab {
-    pub const ALL: &'static [Tab] = &[Tab::Details, Tab::Qr, Tab::Traffic, Tab::Logs];
+    pub const ALL: &'static [Tab] = &[
+        Tab::Details,
+        Tab::Connections,
+        Tab::Qr,
+        Tab::Traffic,
+        Tab::Logs,
+    ];
 
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|t| *t == self).unwrap()
@@ -35,7 +45,8 @@ impl Tab {
 
     pub fn title(self) -> &'static str {
         match self {
-            Tab::Details => "Details",
+            Tab::Details => "Info",
+            Tab::Connections => "Connections",
             Tab::Qr => "QR",
             Tab::Traffic => "Traffic",
             Tab::Logs => "Logs",
@@ -69,6 +80,23 @@ pub struct App {
     pub focus: Pane,
     pub tick_count: u64,
     pub ascii_mode: bool,
+
+    // --- E1-E3 wifi radio + adapter ---
+    pub wifi_radio_enabled: Option<bool>,
+    pub has_wifi_adapter: bool,
+
+    // --- E4 iface ---
+    pub iface_name: Option<String>,
+    pub iface_kind: IfaceKind,
+
+    // --- E5-E8 connections pane ---
+    /// Selection cursor for `Tab::Connections`. Note: cursor follows the focused
+    /// TAB, not a separate Pane variant — when tab == Connections and Pane::Tabs
+    /// is focused, j/k drive `conn_selected`; otherwise they drive `selected`.
+    pub conn_selected: usize,
+    pub connections: Vec<ConnProfile>,
+    pub is_loading_conns: bool,
+    pub last_conn_refresh: Option<Instant>,
 }
 
 impl App {
@@ -98,6 +126,14 @@ impl App {
             ascii_mode: std::env::var("LAZYWIFI_ASCII")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false),
+            wifi_radio_enabled: None,
+            has_wifi_adapter: true,
+            iface_name: None,
+            iface_kind: IfaceKind::Other,
+            conn_selected: 0,
+            connections: Vec::new(),
+            is_loading_conns: false,
+            last_conn_refresh: None,
         }
     }
 
@@ -126,7 +162,19 @@ impl App {
         }
     }
 
+    /// True when j/k should drive the connections cursor (focused on Connections tab).
+    pub fn connections_cursor_active(&self) -> bool {
+        self.tab == Tab::Connections && self.focus == Pane::Tabs
+    }
+
     pub fn next(&mut self) {
+        if self.connections_cursor_active() {
+            if self.connections.is_empty() {
+                return;
+            }
+            self.conn_selected = (self.conn_selected + 1) % self.connections.len();
+            return;
+        }
         if self.networks.is_empty() {
             return;
         }
@@ -134,6 +182,17 @@ impl App {
     }
 
     pub fn prev(&mut self) {
+        if self.connections_cursor_active() {
+            if self.connections.is_empty() {
+                return;
+            }
+            if self.conn_selected == 0 {
+                self.conn_selected = self.connections.len() - 1;
+            } else {
+                self.conn_selected -= 1;
+            }
+            return;
+        }
         if self.networks.is_empty() {
             return;
         }
@@ -152,12 +211,37 @@ impl App {
         self.networks.get(self.selected)
     }
 
+    pub fn current_conn(&self) -> Option<&ConnProfile> {
+        self.connections.get(self.conn_selected)
+    }
+
     pub fn focus_list(&mut self) {
         self.focus = Pane::List;
     }
 
     pub fn focus_tabs(&mut self) {
         self.focus = Pane::Tabs;
+    }
+
+    pub fn set_connections(&mut self, list: Vec<ConnProfile>) {
+        let prev_name = self
+            .connections
+            .get(self.conn_selected)
+            .map(|c| c.name.clone());
+        self.connections = list;
+        match prev_name.and_then(|n| self.connections.iter().position(|c| c.name == n)) {
+            Some(idx) => self.conn_selected = idx,
+            None => {
+                if self.conn_selected >= self.connections.len() {
+                    self.conn_selected = self.connections.len().saturating_sub(1);
+                }
+            }
+        }
+    }
+
+    /// True if the wifi list/scan should be suppressed (no adapter, or radio off).
+    pub fn wifi_list_disabled(&self) -> bool {
+        !self.has_wifi_adapter || self.wifi_radio_enabled == Some(false)
     }
 
     /// Push a sample into the traffic ring buffer, evicting oldest beyond cap.
@@ -247,5 +331,42 @@ mod tests {
         assert_eq!(app.focus, Pane::Tabs);
         app.focus_list();
         assert_eq!(app.focus, Pane::List);
+    }
+
+    #[test]
+    fn connections_cursor_active_only_when_tab_focused() {
+        let mut app = App::new();
+        app.tab = Tab::Connections;
+        assert!(!app.connections_cursor_active());
+        app.focus_tabs();
+        assert!(app.connections_cursor_active());
+        app.tab = Tab::Details;
+        assert!(!app.connections_cursor_active());
+    }
+
+    #[test]
+    fn next_drives_conn_cursor_when_active() {
+        let mut app = App::new();
+        app.tab = Tab::Connections;
+        app.focus_tabs();
+        app.connections = vec![
+            ConnProfile {
+                name: "A".into(),
+                kind: "vpn".into(),
+                device: String::new(),
+                state: crate::nm::ConnState::Deactivated,
+            },
+            ConnProfile {
+                name: "B".into(),
+                kind: "vpn".into(),
+                device: String::new(),
+                state: crate::nm::ConnState::Deactivated,
+            },
+        ];
+        app.next();
+        assert_eq!(app.conn_selected, 1);
+        assert_eq!(app.selected, 0);
+        app.next();
+        assert_eq!(app.conn_selected, 0);
     }
 }

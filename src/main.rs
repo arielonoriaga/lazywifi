@@ -6,7 +6,7 @@ mod traffic;
 mod ui;
 
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
@@ -22,19 +22,42 @@ use tokio::time::interval;
 
 use crate::app::{App, Mode, Tab};
 use crate::keys::{key_to_action, KeyAction};
-use crate::nm::{name_for_ssid, SavedProfile};
+use crate::nm::{name_for_ssid, ConnProfile, IfaceKind, SavedProfile};
 
 // Cadence for traffic counter refresh; 250ms keeps bps readout responsive without burning cycles.
 const TICK: Duration = Duration::from_millis(250);
+/// Auto-refresh of `nmcli con show` while Connections tab is focused.
+const CONN_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+
+#[derive(Debug)]
+pub enum ConnAction {
+    Up,
+    Down,
+    Delete,
+}
+
+impl ConnAction {
+    fn label(&self) -> &'static str {
+        match self {
+            ConnAction::Up => "up",
+            ConnAction::Down => "down",
+            ConnAction::Delete => "delete",
+        }
+    }
+}
 
 enum Msg {
     ScanDone(Result<(Vec<nm::Network>, Vec<SavedProfile>, Option<String>)>),
-    /// Connect attempt finished. Carries the SSID, optional password (for cache
-    /// on success), and the result. We pass owned values rather than borrows
-    /// because the connect runs in a spawned task.
     ConnectDone {
         ssid: String,
         password: Option<String>,
+        result: std::result::Result<(), String>,
+    },
+    RadioDone(std::result::Result<bool, String>),
+    ConnListDone(std::result::Result<Vec<ConnProfile>, String>),
+    ConnDone {
+        action: ConnAction,
+        name: String,
         result: std::result::Result<(), String>,
     },
 }
@@ -49,20 +72,35 @@ async fn main() -> Result<()> {
 }
 
 async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result<()> {
-    let detected = nm::iface::detect_wifi_iface().await;
-    let traffic = match detected.clone() {
-        Some(name) => traffic::TrafficSampler::new(name),
+    let picked = nm::iface::detect_iface().await;
+    let has_adapter = nm::iface::detect_has_wifi_adapter().await;
+
+    let traffic = match &picked {
+        Some(p) => traffic::TrafficSampler::new(p.name.clone()),
         None => traffic::TrafficSampler::without_iface(),
     };
     let mut app = App::with_traffic(traffic);
-    app.status = match detected {
-        Some(_) => "scanning…".into(),
-        None => "no wifi iface — scanning…".into(),
+    app.has_wifi_adapter = has_adapter;
+    if let Some(p) = &picked {
+        app.iface_name = Some(p.name.clone());
+        app.iface_kind = p.kind;
+    }
+
+    app.status = if !has_adapter {
+        "no wifi adapter".into()
+    } else {
+        match &picked {
+            Some(_) => "scanning…".into(),
+            None => "no wifi iface — scanning…".into(),
+        }
     };
 
-    let (tx, mut rx) = mpsc::channel::<Msg>(4);
-    app.is_scanning = true;
-    spawn_scan(tx.clone());
+    let (tx, mut rx) = mpsc::channel::<Msg>(8);
+    spawn_radio(tx.clone());
+    if has_adapter {
+        app.is_scanning = true;
+        spawn_scan(tx.clone());
+    }
 
     let mut events = EventStream::new();
     let mut tick = interval(TICK);
@@ -70,10 +108,49 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
     loop {
         terminal.draw(|f| ui::draw(f, &app))?;
 
+        // Periodic refresh of connections list while tab focused.
+        if app.tab == Tab::Connections
+            && !app.is_loading_conns
+            && app
+                .last_conn_refresh
+                .map(|t| t.elapsed() >= CONN_REFRESH_INTERVAL)
+                .unwrap_or(true)
+        {
+            app.is_loading_conns = true;
+            app.last_conn_refresh = Some(Instant::now());
+            spawn_conn_list(tx.clone());
+        }
+
         tokio::select! {
             maybe_event = events.next() => {
                 if let Some(Ok(Event::Key(key))) = maybe_event {
                     if key.kind != KeyEventKind::Press { continue; }
+
+                    // Modal: confirm-delete eats keys first.
+                    if let Mode::ConfirmDelete { .. } = &app.mode {
+                        let ctrl_c = key.modifiers.contains(KeyModifiers::CONTROL)
+                            && matches!(key.code, KeyCode::Char('c'));
+                        match key.code {
+                            KeyCode::Char('y') | KeyCode::Char('Y') => {
+                                let name = match std::mem::replace(&mut app.mode, Mode::Normal) {
+                                    Mode::ConfirmDelete { name } => name,
+                                    _ => unreachable!(),
+                                };
+                                start_conn_action(&mut app, &tx, ConnAction::Delete, name);
+                            }
+                            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                                app.mode = Mode::Normal;
+                                app.status = "delete: cancelled".into();
+                            }
+                            _ if ctrl_c => {
+                                app.mode = Mode::Normal;
+                                app.status = "delete: cancelled".into();
+                            }
+                            _ => {}
+                        }
+                        continue;
+                    }
+
                     // Modal input: password prompt eats keys before normal keymap.
                     if matches!(app.mode, Mode::PasswordPrompt { .. }) {
                         let ctrl_c = key.modifiers.contains(KeyModifiers::CONTROL)
@@ -113,7 +190,13 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                         KeyAction::Next => app.next(),
                         KeyAction::Prev => app.prev(),
                         KeyAction::Rescan => {
-                            if app.is_scanning {
+                            if app.wifi_list_disabled() {
+                                app.status = if !app.has_wifi_adapter {
+                                    "rescan: no wifi adapter".into()
+                                } else {
+                                    "rescan: wifi disabled (press w)".into()
+                                };
+                            } else if app.is_scanning {
                                 app.status = "already scanning…".into();
                             } else {
                                 app.is_scanning = true;
@@ -122,54 +205,62 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                             }
                         }
                         KeyAction::Connect => {
-                            match app.current() {
-                                Some(n) => {
-                                    let ssid = n.ssid.clone();
-                                    let security = n.security.clone();
-                                    if qr::is_open(&security) {
-                                        start_connect(&mut app, &tx, ssid, None, terminal)?;
-                                    } else {
-                                        app.mode = Mode::PasswordPrompt {
-                                            ssid: ssid.clone(),
-                                            buffer: String::new(),
-                                        };
-                                        app.status = format!("password for {ssid}");
+                            if app.wifi_list_disabled() {
+                                app.status = "connect: wifi disabled or no adapter".into();
+                            } else {
+                                match app.current() {
+                                    Some(n) => {
+                                        let ssid = n.ssid.clone();
+                                        let security = n.security.clone();
+                                        if qr::is_open(&security) {
+                                            start_connect(&mut app, &tx, ssid, None, terminal)?;
+                                        } else {
+                                            app.mode = Mode::PasswordPrompt {
+                                                ssid: ssid.clone(),
+                                                buffer: String::new(),
+                                            };
+                                            app.status = format!("password for {ssid}");
+                                        }
                                     }
+                                    None => app.status = "connect: no network selected".into(),
                                 }
-                                None => app.status = "connect: no network selected".into(),
                             }
                         }
                         KeyAction::Forget => {
-                            let selected = app.current().map(|n| (n.ssid.clone(), n.in_use));
-                            if let Some((ssid, in_use)) = selected {
-                                match name_for_ssid(&app.saved_profiles, &ssid) {
-                                    Some(name) => {
-                                        let name = name.to_string();
-                                        if in_use {
-                                            app.status = format!(
-                                                "forget {ssid}: was in-use, disconnected"
-                                            );
-                                        }
-                                        match nm::forget(&name).await {
-                                            Ok(()) => {
-                                                if !in_use {
-                                                    app.status = format!("forgot: {ssid}");
-                                                }
-                                                app.password_cache.remove(&ssid);
-                                                if !app.is_scanning {
-                                                    app.is_scanning = true;
-                                                    spawn_scan(tx.clone());
-                                                }
-                                            }
-                                            Err(e) => app.status = format!("forget: {e}"),
-                                        }
-                                    }
-                                    None => {
-                                        app.status = format!("no saved profile for SSID {ssid}");
-                                    }
-                                }
+                            if app.wifi_list_disabled() {
+                                app.status = "forget: wifi disabled or no adapter".into();
                             } else {
-                                app.status = "forget: no network selected".into();
+                                let selected = app.current().map(|n| (n.ssid.clone(), n.in_use));
+                                if let Some((ssid, in_use)) = selected {
+                                    match name_for_ssid(&app.saved_profiles, &ssid) {
+                                        Some(name) => {
+                                            let name = name.to_string();
+                                            if in_use {
+                                                app.status = format!(
+                                                    "forget {ssid}: was in-use, disconnected"
+                                                );
+                                            }
+                                            match nm::forget(&name).await {
+                                                Ok(()) => {
+                                                    if !in_use {
+                                                        app.status = format!("forgot: {ssid}");
+                                                    }
+                                                    app.password_cache.remove(&ssid);
+                                                    if !app.is_scanning {
+                                                        app.is_scanning = true;
+                                                        spawn_scan(tx.clone());
+                                                    }
+                                                }
+                                                Err(e) => app.status = format!("forget: {e}"),
+                                            }
+                                        }
+                                        None => {
+                                            app.status = format!("no saved profile for SSID {ssid}");
+                                        }
+                                    }
+                                } else {
+                                    app.status = "forget: no network selected".into();
+                                }
                             }
                         }
                         KeyAction::Qr => {
@@ -193,10 +284,61 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                                 app.status = "qr: no network selected".into();
                             }
                         }
-                        KeyAction::CycleTab => app.cycle_tab(),
+                        KeyAction::CycleTab => {
+                            app.cycle_tab();
+                            // Trigger eager refresh on entry.
+                            if app.tab == Tab::Connections {
+                                app.last_conn_refresh = None;
+                            }
+                        }
                         KeyAction::ToggleHelp => app.show_help = !app.show_help,
                         KeyAction::FocusList => app.focus_list(),
                         KeyAction::FocusTabs => app.focus_tabs(),
+                        KeyAction::ToggleWifiRadio => {
+                            if !app.has_wifi_adapter {
+                                app.status = "wifi: no adapter detected".into();
+                            } else {
+                                let target = !app.wifi_radio_enabled.unwrap_or(false);
+                                app.status = if target {
+                                    "enabling wifi…".into()
+                                } else {
+                                    "disabling wifi…".into()
+                                };
+                                spawn_set_radio(tx.clone(), target);
+                            }
+                        }
+                        KeyAction::ConnUp => {
+                            if app.tab == Tab::Connections {
+                                if let Some(c) = app.current_conn() {
+                                    let name = c.name.clone();
+                                    start_conn_action(&mut app, &tx, ConnAction::Up, name);
+                                } else {
+                                    app.status = "up: no connection selected".into();
+                                }
+                            }
+                        }
+                        KeyAction::ConnDown => {
+                            if app.tab == Tab::Connections {
+                                if let Some(c) = app.current_conn() {
+                                    let name = c.name.clone();
+                                    start_conn_action(&mut app, &tx, ConnAction::Down, name);
+                                } else {
+                                    app.status = "down: no connection selected".into();
+                                }
+                            }
+                        }
+                        KeyAction::ConnDelete => {
+                            if app.tab == Tab::Connections {
+                                let target = app.current_conn().map(|c| c.name.clone());
+                                match target {
+                                    Some(name) => {
+                                        app.status = format!("delete {name}? y/n");
+                                        app.mode = Mode::ConfirmDelete { name };
+                                    }
+                                    None => app.status = "delete: no connection selected".into(),
+                                }
+                            }
+                        }
                         KeyAction::None => {}
                     }
                 }
@@ -207,7 +349,6 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                     Ok(stats) => {
                         app.traffic_last = stats;
                         app.push_traffic_sample(stats.rx_bps, stats.tx_bps);
-                        // L2: only clear status if it currently holds the prior traffic error.
                         if let Some(prev) = app.last_traffic_error.take() {
                             let prev_status = format!("traffic: {prev}");
                             if app.status == prev_status {
@@ -217,7 +358,6 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                     }
                     Err(e) => {
                         let msg = e.to_string();
-                        // Only stomp status on transition (new error or first error).
                         if app.last_traffic_error.as_deref() != Some(msg.as_str()) {
                             app.status = format!("traffic: {msg}");
                             app.last_traffic_error = Some(msg);
@@ -251,13 +391,61 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                                         app.password_cache.insert(ssid.clone(), pw);
                                     }
                                 }
-                                if !app.is_scanning {
+                                if !app.is_scanning && !app.wifi_list_disabled() {
                                     app.is_scanning = true;
                                     spawn_scan(tx.clone());
                                 }
+                                // Iface may now be connected wifi → refresh kind.
+                                refresh_iface(&mut app).await;
                             }
                             Err(e) => app.status = format!("connect: {e}"),
                         }
+                    }
+                    Msg::RadioDone(Ok(state)) => {
+                        let prev = app.wifi_radio_enabled;
+                        app.wifi_radio_enabled = Some(state);
+                        // After a toggle, set status; on pure poll, only set if changed.
+                        if prev != Some(state) && prev.is_some() {
+                            app.status = if state {
+                                "wifi enabled".into()
+                            } else {
+                                "wifi disabled".into()
+                            };
+                        }
+                        // If just enabled and we have an adapter, kick off rescan.
+                        if state && app.has_wifi_adapter && !app.is_scanning {
+                            app.is_scanning = true;
+                            spawn_scan(tx.clone());
+                        }
+                    }
+                    Msg::RadioDone(Err(e)) => {
+                        app.status = format!("radio: {e}");
+                    }
+                    Msg::ConnListDone(Ok(list)) => {
+                        app.set_connections(list);
+                        app.is_loading_conns = false;
+                    }
+                    Msg::ConnListDone(Err(e)) => {
+                        app.is_loading_conns = false;
+                        app.status = format!("connections: {e}");
+                    }
+                    Msg::ConnDone { action, name, result } => {
+                        match result {
+                            Ok(()) => {
+                                app.status = format!("{} {}: ok", action.label(), name);
+                            }
+                            Err(e) => {
+                                app.status = format!("{} {}: {e}", action.label(), name);
+                            }
+                        }
+                        // Always refresh list + iface after any conn action.
+                        if !app.is_loading_conns {
+                            app.is_loading_conns = true;
+                            app.last_conn_refresh = Some(Instant::now());
+                            spawn_conn_list(tx.clone());
+                        }
+                        spawn_radio(tx.clone());
+                        refresh_iface(&mut app).await;
                     }
                 }
             }
@@ -267,10 +455,72 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
     Ok(())
 }
 
+async fn refresh_iface(app: &mut App) {
+    if let Some(p) = nm::iface::detect_iface().await {
+        // Only swap traffic sampler if the iface name actually changed,
+        // otherwise we'd zero its baseline mid-stream.
+        let changed = app.iface_name.as_deref() != Some(p.name.as_str());
+        app.iface_name = Some(p.name.clone());
+        app.iface_kind = p.kind;
+        if changed {
+            app.traffic = traffic::TrafficSampler::new(p.name);
+        }
+    } else {
+        app.iface_name = None;
+        app.iface_kind = IfaceKind::Other;
+        app.traffic = traffic::TrafficSampler::without_iface();
+    }
+}
+
 fn spawn_scan(tx: mpsc::Sender<Msg>) {
     tokio::spawn(async move {
         let res = nm::scan().await;
         let _ = tx.try_send(Msg::ScanDone(res));
+    });
+}
+
+fn spawn_radio(tx: mpsc::Sender<Msg>) {
+    tokio::spawn(async move {
+        let res = nm::wifi_enabled().await.map_err(|e| e.to_string());
+        let _ = tx.send(Msg::RadioDone(res)).await;
+    });
+}
+
+fn spawn_set_radio(tx: mpsc::Sender<Msg>, target: bool) {
+    tokio::spawn(async move {
+        let res = match nm::set_wifi(target).await {
+            Ok(()) => Ok(target),
+            Err(e) => Err(e.to_string()),
+        };
+        let _ = tx.send(Msg::RadioDone(res)).await;
+    });
+}
+
+fn spawn_conn_list(tx: mpsc::Sender<Msg>) {
+    tokio::spawn(async move {
+        let res = nm::list_connections().await.map_err(|e| e.to_string());
+        let _ = tx.send(Msg::ConnListDone(res)).await;
+    });
+}
+
+fn start_conn_action(app: &mut App, tx: &mpsc::Sender<Msg>, action: ConnAction, name: String) {
+    app.status = format!("{} {name}…", action.label());
+    let tx = tx.clone();
+    let name_for_task = name.clone();
+    tokio::spawn(async move {
+        let result = match action {
+            ConnAction::Up => nm::con_up(&name_for_task).await,
+            ConnAction::Down => nm::con_down(&name_for_task).await,
+            ConnAction::Delete => nm::con_delete(&name_for_task).await,
+        }
+        .map_err(|e| e.to_string());
+        let _ = tx
+            .send(Msg::ConnDone {
+                action,
+                name: name_for_task,
+                result,
+            })
+            .await;
     });
 }
 

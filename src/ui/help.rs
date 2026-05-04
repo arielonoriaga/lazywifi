@@ -7,40 +7,74 @@ use ratatui::Frame;
 use super::theme;
 use crate::app::App;
 
-const ENTRIES: &[(&str, &str)] = &[
-    ("q / Esc", "quit"),
-    ("j / Down", "next network"),
-    ("k / Up", "previous network"),
-    ("h / Left", "focus list"),
-    ("l / Right", "focus tabs"),
-    ("r", "rescan"),
-    ("c", "connect"),
-    ("d", "forget"),
-    ("Q", "QR panel"),
-    ("Tab", "cycle right pane tabs"),
-    ("?", "toggle this help"),
+const GROUPS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Global",
+        &[
+            ("q / Esc", "quit"),
+            ("j / Down", "move down"),
+            ("k / Up", "move up"),
+            ("h / Left", "focus list"),
+            ("l / Right", "focus tabs"),
+            ("Tab", "cycle right pane tabs"),
+            ("?", "toggle this help"),
+        ],
+    ),
+    (
+        "Wifi list",
+        &[
+            ("r", "rescan"),
+            ("c", "connect"),
+            ("d", "forget"),
+            ("Q", "QR panel"),
+            ("w", "toggle wifi radio"),
+        ],
+    ),
+    (
+        "Connections",
+        &[
+            ("u", "bring profile up"),
+            ("D", "bring profile down"),
+            ("x", "delete profile"),
+        ],
+    ),
 ];
 
 pub fn render(f: &mut Frame, _app: &App, area: Rect) {
-    let area = centered(60, 60, area);
+    let area = centered(60, 70, area);
     f.render_widget(Clear, area);
 
     let key_st = Style::default()
         .fg(theme::KEY)
         .add_modifier(Modifier::BOLD);
     let val_st = Style::default().fg(theme::VALUE);
+    let hdr_st = Style::default()
+        .fg(theme::ACCENT)
+        .add_modifier(Modifier::BOLD);
 
-    let key_width = ENTRIES.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
+    let key_width = GROUPS
+        .iter()
+        .flat_map(|(_, e)| e.iter())
+        .map(|(k, _)| k.len())
+        .max()
+        .unwrap_or(0);
 
-    let mut lines: Vec<Line> = vec![Line::from("")];
-    for (k, d) in ENTRIES {
-        let pad = " ".repeat(key_width - k.len() + 2);
+    let mut lines: Vec<Line> = Vec::new();
+    for (group, entries) in GROUPS {
+        lines.push(Line::from(""));
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled((*k).to_string(), key_st),
-            Span::raw(pad),
-            Span::styled((*d).to_string(), val_st),
+            Span::styled((*group).to_string(), hdr_st),
         ]));
+        for (k, d) in entries.iter() {
+            let pad = " ".repeat(key_width - k.len() + 2);
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled((*k).to_string(), key_st),
+                Span::raw(pad),
+                Span::styled((*d).to_string(), val_st),
+            ]));
+        }
     }
 
     let title = Span::styled(

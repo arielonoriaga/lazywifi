@@ -12,6 +12,10 @@ pub enum KeyAction {
     ToggleHelp,
     FocusList,
     FocusTabs,
+    ToggleWifiRadio,
+    ConnUp,
+    ConnDown,
+    ConnDelete,
     None,
 }
 
@@ -31,6 +35,10 @@ pub fn key_to_action(key: KeyEvent) -> KeyAction {
         KeyCode::Char('c') => KeyAction::Connect,
         KeyCode::Char('d') => KeyAction::Forget,
         KeyCode::Char('Q') => KeyAction::Qr,
+        KeyCode::Char('w') => KeyAction::ToggleWifiRadio,
+        KeyCode::Char('u') => KeyAction::ConnUp,
+        KeyCode::Char('D') => KeyAction::ConnDown,
+        KeyCode::Char('x') => KeyAction::ConnDelete,
         KeyCode::Tab => KeyAction::CycleTab,
         KeyCode::Char('?') => KeyAction::ToggleHelp,
         _ => KeyAction::None,
