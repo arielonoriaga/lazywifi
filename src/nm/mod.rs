@@ -2,6 +2,7 @@ pub mod connect;
 pub mod parse;
 pub mod scan;
 
+pub use connect::{connect, forget};
 pub use scan::scan;
 
 #[derive(Debug, Clone)]
@@ -10,6 +11,5 @@ pub struct Network {
     pub signal: u8,
     pub security: String,
     pub in_use: bool,
-    #[allow(dead_code)]
-    pub saved: bool,
+    pub saved: Option<bool>,
 }

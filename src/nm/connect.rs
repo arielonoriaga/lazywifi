@@ -1,19 +1,17 @@
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 
-#[allow(dead_code)]
 pub async fn connect(_ssid: &str, _password: Option<&str>) -> Result<()> {
     // TODO: nmcli dev wifi connect <ssid> password <pwd>
-    Ok(())
+    Err(anyhow!("nm::connect not implemented"))
 }
 
 #[allow(dead_code)]
 pub async fn disconnect(_ssid: &str) -> Result<()> {
     // TODO: nmcli con down <ssid>
-    Ok(())
+    Err(anyhow!("nm::disconnect not implemented"))
 }
 
-#[allow(dead_code)]
 pub async fn forget(_ssid: &str) -> Result<()> {
     // TODO: nmcli con delete <ssid>
-    Ok(())
+    Err(anyhow!("nm::forget not implemented"))
 }

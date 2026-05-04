@@ -9,7 +9,7 @@ use std::io;
 use std::time::Duration;
 
 use anyhow::Result;
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyEventKind};
+use crossterm::event::{Event, EventStream, KeyEventKind};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -23,11 +23,14 @@ use tokio::time::interval;
 use crate::app::{App, Tab};
 use crate::keys::{key_to_action, KeyAction};
 
+// Cadence for traffic counter refresh; 250ms keeps bps readout responsive without burning cycles.
+const TICK: Duration = Duration::from_millis(250);
+
 enum Msg {
     ScanDone(Result<Vec<nm::Network>>),
 }
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     install_panic_hook();
     let mut terminal = setup_terminal()?;
@@ -40,11 +43,12 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
     let mut app = App::new();
     app.status = "scanning…".into();
 
-    let (tx, mut rx) = mpsc::unbounded_channel::<Msg>();
+    let (tx, mut rx) = mpsc::channel::<Msg>(1);
+    app.is_scanning = true;
     spawn_scan(tx.clone());
 
     let mut events = EventStream::new();
-    let mut tick = interval(Duration::from_millis(250));
+    let mut tick = interval(TICK);
 
     loop {
         terminal.draw(|f| ui::draw(f, &app))?;
@@ -58,14 +62,35 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                         KeyAction::Next => app.next(),
                         KeyAction::Prev => app.prev(),
                         KeyAction::Rescan => {
-                            app.status = "scanning…".into();
-                            spawn_scan(tx.clone());
+                            if app.is_scanning {
+                                app.status = "already scanning…".into();
+                            } else {
+                                app.is_scanning = true;
+                                app.status = "scanning…".into();
+                                spawn_scan(tx.clone());
+                            }
                         }
                         KeyAction::Connect => {
-                            app.status = "connect: not implemented".into();
+                            let ssid = app.current().map(|n| n.ssid.clone());
+                            if let Some(ssid) = ssid {
+                                match nm::connect(&ssid, None).await {
+                                    Ok(()) => app.status = format!("connected: {ssid}"),
+                                    Err(e) => app.status = format!("connect: {e}"),
+                                }
+                            } else {
+                                app.status = "connect: no network selected".into();
+                            }
                         }
                         KeyAction::Forget => {
-                            app.status = "forget: not implemented".into();
+                            let ssid = app.current().map(|n| n.ssid.clone());
+                            if let Some(ssid) = ssid {
+                                match nm::forget(&ssid).await {
+                                    Ok(()) => app.status = format!("forgot: {ssid}"),
+                                    Err(e) => app.status = format!("forget: {e}"),
+                                }
+                            } else {
+                                app.status = "forget: no network selected".into();
+                            }
                         }
                         KeyAction::Qr => {
                             app.tab = Tab::Qr;
@@ -78,8 +103,9 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                 }
             }
             _ = tick.tick() => {
-                // Traffic refresh tick — sampler is a stub for now.
-                let _ = traffic::TrafficSampler::sample();
+                if let Err(e) = app.traffic.sample() {
+                    app.status = format!("traffic: {e}");
+                }
             }
             Some(msg) = rx.recv() => {
                 match msg {
@@ -92,6 +118,7 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                         app.status = format!("scan failed: {e}");
                     }
                 }
+                app.is_scanning = false;
             }
         }
     }
@@ -99,17 +126,17 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
     Ok(())
 }
 
-fn spawn_scan(tx: mpsc::UnboundedSender<Msg>) {
+fn spawn_scan(tx: mpsc::Sender<Msg>) {
     tokio::spawn(async move {
         let res = nm::scan().await;
-        let _ = tx.send(Msg::ScanDone(res));
+        let _ = tx.try_send(Msg::ScanDone(res));
     });
 }
 
 fn setup_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    execute!(stdout, EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(stdout);
     let terminal = Terminal::new(backend)?;
     Ok(terminal)
@@ -119,7 +146,7 @@ fn restore_terminal<B: ratatui::backend::Backend + std::io::Write>(
     terminal: &mut Terminal<B>,
 ) -> Result<()> {
     disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen, DisableMouseCapture)?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
     Ok(())
 }
@@ -128,7 +155,7 @@ fn install_panic_hook() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture);
+        let _ = execute!(io::stdout(), LeaveAlternateScreen);
         prev(info);
     }));
 }

@@ -12,18 +12,12 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
         .constraints([Constraint::Length(3), Constraint::Min(1)])
         .split(area);
 
-    let titles: Vec<Line> = [Tab::Details, Tab::Qr, Tab::Traffic, Tab::Logs]
+    let titles: Vec<Line> = Tab::ALL
         .iter()
         .map(|t| Line::from(Span::raw(t.title())))
         .collect();
-    let selected = match app.tab {
-        Tab::Details => 0,
-        Tab::Qr => 1,
-        Tab::Traffic => 2,
-        Tab::Logs => 3,
-    };
     let tabs = Tabs::new(titles)
-        .select(selected)
+        .select(app.tab.index())
         .block(Block::default().borders(Borders::ALL))
         .highlight_style(Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED));
     f.render_widget(tabs, layout[0]);
@@ -34,10 +28,17 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
     match app.tab {
         Tab::Details => {
             let txt = match app.current() {
-                Some(n) => format!(
-                    "SSID:     {}\nSignal:   {}%\nSecurity: {}\nIn use:   {}\nSaved:    {}",
-                    n.ssid, n.signal, n.security, n.in_use, n.saved
-                ),
+                Some(n) => {
+                    let saved = match n.saved {
+                        Some(true) => "yes",
+                        Some(false) => "no",
+                        None => "unknown",
+                    };
+                    format!(
+                        "SSID:     {}\nSignal:   {}%\nSecurity: {}\nIn use:   {}\nSaved:    {}",
+                        n.ssid, n.signal, n.security, n.in_use, saved
+                    )
+                }
                 None => "(no network selected)".into(),
             };
             f.render_widget(Paragraph::new(txt).block(body_block), body_area);

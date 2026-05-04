@@ -39,6 +39,7 @@ pub fn parse_wifi_list(stdout: &str) -> Vec<Network> {
             if ssid.is_empty() {
                 return None;
             }
+            // TODO: distinguish parse-failure from genuine 0
             let signal: u8 = fields[2].trim().parse().unwrap_or(0);
             let security = fields[3].trim().to_string();
             Some(Network {
@@ -46,7 +47,7 @@ pub fn parse_wifi_list(stdout: &str) -> Vec<Network> {
                 signal,
                 security,
                 in_use,
-                saved: false,
+                saved: None,
             })
         })
         .collect()

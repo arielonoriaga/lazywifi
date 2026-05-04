@@ -9,13 +9,14 @@ pub enum Tab {
 }
 
 impl Tab {
+    pub const ALL: &'static [Tab] = &[Tab::Details, Tab::Qr, Tab::Traffic, Tab::Logs];
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|t| *t == self).unwrap()
+    }
+
     pub fn next(self) -> Self {
-        match self {
-            Tab::Details => Tab::Qr,
-            Tab::Qr => Tab::Traffic,
-            Tab::Traffic => Tab::Logs,
-            Tab::Logs => Tab::Details,
-        }
+        Self::ALL[(self.index() + 1) % Self::ALL.len()]
     }
 
     pub fn title(self) -> &'static str {
@@ -34,6 +35,8 @@ pub struct App {
     pub tab: Tab,
     pub status: String,
     pub show_help: bool,
+    pub is_scanning: bool,
+    pub traffic: crate::traffic::TrafficSampler,
 }
 
 impl App {
@@ -44,13 +47,21 @@ impl App {
             tab: Tab::Details,
             status: String::new(),
             show_help: false,
+            is_scanning: false,
+            traffic: crate::traffic::TrafficSampler::new(),
         }
     }
 
     pub fn set_networks(&mut self, list: Vec<Network>) {
+        let prev_ssid = self.networks.get(self.selected).map(|n| n.ssid.clone());
         self.networks = list;
-        if self.selected >= self.networks.len() {
-            self.selected = self.networks.len().saturating_sub(1);
+        match prev_ssid.and_then(|ssid| self.networks.iter().position(|n| n.ssid == ssid)) {
+            Some(idx) => self.selected = idx,
+            None => {
+                if self.selected >= self.networks.len() {
+                    self.selected = self.networks.len().saturating_sub(1);
+                }
+            }
         }
     }
 
@@ -84,5 +95,57 @@ impl App {
 impl Default for App {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn net(ssid: &str) -> Network {
+        Network {
+            ssid: ssid.into(),
+            signal: 50,
+            security: "WPA2".into(),
+            in_use: false,
+            saved: None,
+        }
+    }
+
+    #[test]
+    fn tab_index_roundtrip() {
+        for t in Tab::ALL {
+            assert_eq!(Tab::ALL[t.index()], *t);
+        }
+    }
+
+    #[test]
+    fn tab_next_wraps() {
+        let mut t = Tab::Details;
+        for _ in 0..Tab::ALL.len() {
+            t = t.next();
+        }
+        assert_eq!(t, Tab::Details);
+    }
+
+    #[test]
+    fn set_networks_preserves_selection_by_ssid() {
+        let mut app = App::new();
+        app.networks = vec![net("A"), net("B"), net("C")];
+        app.selected = 1; // B
+
+        app.set_networks(vec![net("Z"), net("A"), net("B")]);
+        assert_eq!(app.selected, 2);
+        assert_eq!(app.networks[app.selected].ssid, "B");
+    }
+
+    #[test]
+    fn set_networks_clamps_when_ssid_gone() {
+        let mut app = App::new();
+        app.networks = vec![net("A"), net("B"), net("C")];
+        app.selected = 2; // C
+
+        app.set_networks(vec![net("X"), net("Y")]);
+        assert_eq!(app.selected, 1);
     }
 }

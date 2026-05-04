@@ -8,7 +8,7 @@ license = "MIT"
 [dependencies]
 ratatui = "0.29"
 crossterm = { version = "0.28", features = ["event-stream"] }
-tokio = { version = "1", features = ["rt-multi-thread", "process", "time", "macros", "sync"] }
+tokio = { version = "1", features = ["rt", "process", "time", "macros", "sync"] }
 qrcode = "0.14"
 anyhow = "1"
 futures = "0.3"

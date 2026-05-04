@@ -1,4 +1,4 @@
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 pub enum KeyAction {
     Quit,
@@ -14,8 +14,13 @@ pub enum KeyAction {
 }
 
 pub fn key_to_action(key: KeyEvent) -> KeyAction {
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        if let KeyCode::Char('c') = key.code {
+            return KeyAction::Quit;
+        }
+    }
     match key.code {
-        KeyCode::Char('q') => KeyAction::Quit,
+        KeyCode::Esc | KeyCode::Char('q') => KeyAction::Quit,
         KeyCode::Char('j') | KeyCode::Down => KeyAction::Next,
         KeyCode::Char('k') | KeyCode::Up => KeyAction::Prev,
         KeyCode::Char('r') => KeyAction::Rescan,
