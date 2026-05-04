@@ -2,7 +2,7 @@ use super::Network;
 
 /// Split a single nmcli `-t` line on unescaped colons.
 /// nmcli escapes literal colons inside fields as `\:` and literal backslashes as `\\`.
-fn split_unescaped_colons(line: &str) -> Vec<String> {
+pub fn split_unescaped_colons(line: &str) -> Vec<String> {
     let mut fields: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut chars = line.chars().peekable();

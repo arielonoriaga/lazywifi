@@ -51,10 +51,11 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
             f.render_widget(Paragraph::new(txt).block(body_block), body_area);
         }
         Tab::Traffic => {
-            f.render_widget(
-                Paragraph::new("rx: 0 B/s   tx: 0 B/s  (stub)").block(body_block),
-                body_area,
+            let txt = format!(
+                "rx: {} B/s   tx: {} B/s",
+                app.traffic_last.rx_bps, app.traffic_last.tx_bps
             );
+            f.render_widget(Paragraph::new(txt).block(body_block), body_area);
         }
         Tab::Logs => {
             f.render_widget(

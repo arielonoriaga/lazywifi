@@ -1,4 +1,5 @@
 pub mod connect;
+pub mod iface;
 pub mod parse;
 pub mod scan;
 

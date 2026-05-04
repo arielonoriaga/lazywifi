@@ -40,8 +40,16 @@ async fn main() -> Result<()> {
 }
 
 async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result<()> {
-    let mut app = App::new();
-    app.status = "scanning…".into();
+    let detected = nm::iface::detect_wifi_iface().await;
+    let traffic = match detected.clone() {
+        Some(name) => traffic::TrafficSampler::new(name),
+        None => traffic::TrafficSampler::without_iface(),
+    };
+    let mut app = App::with_traffic(traffic);
+    app.status = match detected {
+        Some(_) => "scanning…".into(),
+        None => "no wifi iface — scanning…".into(),
+    };
 
     let (tx, mut rx) = mpsc::channel::<Msg>(1);
     app.is_scanning = true;
@@ -103,8 +111,9 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                 }
             }
             _ = tick.tick() => {
-                if let Err(e) = app.traffic.sample() {
-                    app.status = format!("traffic: {e}");
+                match app.traffic.sample() {
+                    Ok(stats) => app.traffic_last = stats,
+                    Err(e) => app.status = format!("traffic: {e}"),
                 }
             }
             Some(msg) = rx.recv() => {

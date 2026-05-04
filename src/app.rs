@@ -37,10 +37,15 @@ pub struct App {
     pub show_help: bool,
     pub is_scanning: bool,
     pub traffic: crate::traffic::TrafficSampler,
+    pub traffic_last: crate::traffic::TrafficStats,
 }
 
 impl App {
     pub fn new() -> Self {
+        Self::with_traffic(crate::traffic::TrafficSampler::without_iface())
+    }
+
+    pub fn with_traffic(traffic: crate::traffic::TrafficSampler) -> Self {
         Self {
             networks: Vec::new(),
             selected: 0,
@@ -48,7 +53,8 @@ impl App {
             status: String::new(),
             show_help: false,
             is_scanning: false,
-            traffic: crate::traffic::TrafficSampler::new(),
+            traffic,
+            traffic_last: crate::traffic::TrafficStats::default(),
         }
     }
 
