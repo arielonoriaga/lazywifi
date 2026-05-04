@@ -149,6 +149,13 @@ impl App {
         }
     }
 
+    /// Drop a `ConfirmDelete` modal back to `Normal`. No-op for other modes.
+    pub fn cancel_confirm_delete(&mut self) {
+        if matches!(self.mode, Mode::ConfirmDelete { .. }) {
+            self.mode = Mode::Normal;
+        }
+    }
+
     pub fn set_networks(&mut self, list: Vec<Network>) {
         let prev_ssid = self.networks.get(self.selected).map(|n| n.ssid.clone());
         self.networks = list;
@@ -167,32 +174,14 @@ impl App {
         self.tab == Tab::Connections && self.focus == Pane::Tabs
     }
 
-    pub fn next(&mut self) {
-        if self.connections_cursor_active() {
-            if self.connections.is_empty() {
-                return;
-            }
-            self.conn_selected = (self.conn_selected + 1) % self.connections.len();
-            return;
-        }
+    pub fn next_list(&mut self) {
         if self.networks.is_empty() {
             return;
         }
         self.selected = (self.selected + 1) % self.networks.len();
     }
 
-    pub fn prev(&mut self) {
-        if self.connections_cursor_active() {
-            if self.connections.is_empty() {
-                return;
-            }
-            if self.conn_selected == 0 {
-                self.conn_selected = self.connections.len() - 1;
-            } else {
-                self.conn_selected -= 1;
-            }
-            return;
-        }
+    pub fn prev_list(&mut self) {
         if self.networks.is_empty() {
             return;
         }
@@ -200,6 +189,24 @@ impl App {
             self.selected = self.networks.len() - 1;
         } else {
             self.selected -= 1;
+        }
+    }
+
+    pub fn next_conn(&mut self) {
+        if self.connections.is_empty() {
+            return;
+        }
+        self.conn_selected = (self.conn_selected + 1) % self.connections.len();
+    }
+
+    pub fn prev_conn(&mut self) {
+        if self.connections.is_empty() {
+            return;
+        }
+        if self.conn_selected == 0 {
+            self.conn_selected = self.connections.len() - 1;
+        } else {
+            self.conn_selected -= 1;
         }
     }
 
@@ -242,6 +249,30 @@ impl App {
     /// True if the wifi list/scan should be suppressed (no adapter, or radio off).
     pub fn wifi_list_disabled(&self) -> bool {
         !self.has_wifi_adapter || self.wifi_radio_enabled == Some(false)
+    }
+
+    /// Pure state transition: apply a freshly-detected iface (or absence).
+    /// Swaps traffic sampler only when the iface name actually changes,
+    /// avoiding a mid-stream baseline reset on no-op refreshes.
+    pub fn apply_iface_refresh(&mut self, picked: Option<crate::nm::iface::PickedIface>) {
+        match picked {
+            Some(p) => {
+                let changed = self.iface_name.as_deref() != Some(p.name.as_str());
+                self.iface_name = Some(p.name.clone());
+                self.iface_kind = p.kind;
+                if changed {
+                    self.traffic = crate::traffic::TrafficSampler::new(p.name);
+                }
+            }
+            None => {
+                let changed = self.iface_name.is_some();
+                self.iface_name = None;
+                self.iface_kind = IfaceKind::Other;
+                if changed {
+                    self.traffic = crate::traffic::TrafficSampler::without_iface();
+                }
+            }
+        }
     }
 
     /// Push a sample into the traffic ring buffer, evicting oldest beyond cap.
@@ -363,10 +394,57 @@ mod tests {
                 state: crate::nm::ConnState::Deactivated,
             },
         ];
-        app.next();
+        app.next_conn();
         assert_eq!(app.conn_selected, 1);
         assert_eq!(app.selected, 0);
-        app.next();
+        app.next_conn();
         assert_eq!(app.conn_selected, 0);
+    }
+
+    #[test]
+    fn next_list_wraps() {
+        let mut app = App::new();
+        app.networks = vec![net("A"), net("B")];
+        app.next_list();
+        assert_eq!(app.selected, 1);
+        app.next_list();
+        assert_eq!(app.selected, 0);
+        app.prev_list();
+        assert_eq!(app.selected, 1);
+    }
+
+    #[test]
+    fn apply_iface_refresh_swaps_sampler_when_name_changes() {
+        let mut app = App::new();
+        app.iface_name = Some("wlan0".into());
+        app.iface_kind = IfaceKind::Wifi;
+        // Same name → no swap, kind preserved.
+        app.apply_iface_refresh(Some(crate::nm::iface::PickedIface {
+            name: "wlan0".into(),
+            kind: IfaceKind::Wifi,
+        }));
+        assert_eq!(app.iface_name.as_deref(), Some("wlan0"));
+        assert_eq!(app.iface_kind, IfaceKind::Wifi);
+
+        // Name change → swap to ethernet.
+        app.apply_iface_refresh(Some(crate::nm::iface::PickedIface {
+            name: "eth0".into(),
+            kind: IfaceKind::Ethernet,
+        }));
+        assert_eq!(app.iface_name.as_deref(), Some("eth0"));
+        assert_eq!(app.iface_kind, IfaceKind::Ethernet);
+
+        // None → cleared.
+        app.apply_iface_refresh(None);
+        assert!(app.iface_name.is_none());
+        assert_eq!(app.iface_kind, IfaceKind::Other);
+    }
+
+    #[test]
+    fn cancel_confirm_delete_returns_to_normal() {
+        let mut app = App::new();
+        app.mode = Mode::ConfirmDelete { name: "foo".into() };
+        app.cancel_confirm_delete();
+        assert!(matches!(app.mode, Mode::Normal));
     }
 }

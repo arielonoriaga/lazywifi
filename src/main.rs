@@ -20,9 +20,10 @@ use ratatui::Terminal;
 use tokio::sync::mpsc;
 use tokio::time::interval;
 
-use crate::app::{App, Mode, Tab};
+use crate::app::{App, Mode, Pane, Tab};
 use crate::keys::{key_to_action, KeyAction};
-use crate::nm::{name_for_ssid, ConnProfile, IfaceKind, SavedProfile};
+use crate::nm::iface::PickedIface;
+use crate::nm::{name_for_ssid, ConnProfile, SavedProfile};
 
 // Cadence for traffic counter refresh; 250ms keeps bps readout responsive without burning cycles.
 const TICK: Duration = Duration::from_millis(250);
@@ -60,6 +61,7 @@ enum Msg {
         name: String,
         result: std::result::Result<(), String>,
     },
+    IfaceRefreshed(Option<PickedIface>),
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -139,11 +141,11 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                                 start_conn_action(&mut app, &tx, ConnAction::Delete, name);
                             }
                             KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
-                                app.mode = Mode::Normal;
+                                app.cancel_confirm_delete();
                                 app.status = "delete: cancelled".into();
                             }
                             _ if ctrl_c => {
-                                app.mode = Mode::Normal;
+                                app.cancel_confirm_delete();
                                 app.status = "delete: cancelled".into();
                             }
                             _ => {}
@@ -187,8 +189,16 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                     }
                     match key_to_action(key) {
                         KeyAction::Quit => break,
-                        KeyAction::Next => app.next(),
-                        KeyAction::Prev => app.prev(),
+                        KeyAction::Next => match (app.focus, app.tab) {
+                            (Pane::List, _) => app.next_list(),
+                            (Pane::Tabs, Tab::Connections) => app.next_conn(),
+                            (Pane::Tabs, _) => {}
+                        },
+                        KeyAction::Prev => match (app.focus, app.tab) {
+                            (Pane::List, _) => app.prev_list(),
+                            (Pane::Tabs, Tab::Connections) => app.prev_conn(),
+                            (Pane::Tabs, _) => {}
+                        },
                         KeyAction::Rescan => {
                             if app.wifi_list_disabled() {
                                 app.status = if !app.has_wifi_adapter {
@@ -308,7 +318,7 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                             }
                         }
                         KeyAction::ConnUp => {
-                            if app.tab == Tab::Connections {
+                            if app.connections_cursor_active() {
                                 if let Some(c) = app.current_conn() {
                                     let name = c.name.clone();
                                     start_conn_action(&mut app, &tx, ConnAction::Up, name);
@@ -318,7 +328,7 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                             }
                         }
                         KeyAction::ConnDown => {
-                            if app.tab == Tab::Connections {
+                            if app.connections_cursor_active() {
                                 if let Some(c) = app.current_conn() {
                                     let name = c.name.clone();
                                     start_conn_action(&mut app, &tx, ConnAction::Down, name);
@@ -328,7 +338,7 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                             }
                         }
                         KeyAction::ConnDelete => {
-                            if app.tab == Tab::Connections {
+                            if app.connections_cursor_active() {
                                 let target = app.current_conn().map(|c| c.name.clone());
                                 match target {
                                     Some(name) => {
@@ -396,7 +406,7 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                                     spawn_scan(tx.clone());
                                 }
                                 // Iface may now be connected wifi → refresh kind.
-                                refresh_iface(&mut app).await;
+                                spawn_refresh_iface(tx.clone());
                             }
                             Err(e) => app.status = format!("connect: {e}"),
                         }
@@ -417,6 +427,10 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                             app.is_scanning = true;
                             spawn_scan(tx.clone());
                         }
+                        // Either direction: connected iface may have shifted
+                        // (wifi up may steal default route, wifi down hands it
+                        // back to ethernet). Refresh asynchronously.
+                        spawn_refresh_iface(tx.clone());
                     }
                     Msg::RadioDone(Err(e)) => {
                         app.status = format!("radio: {e}");
@@ -445,7 +459,10 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                             spawn_conn_list(tx.clone());
                         }
                         spawn_radio(tx.clone());
-                        refresh_iface(&mut app).await;
+                        spawn_refresh_iface(tx.clone());
+                    }
+                    Msg::IfaceRefreshed(picked) => {
+                        app.apply_iface_refresh(picked);
                     }
                 }
             }
@@ -455,21 +472,11 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
     Ok(())
 }
 
-async fn refresh_iface(app: &mut App) {
-    if let Some(p) = nm::iface::detect_iface().await {
-        // Only swap traffic sampler if the iface name actually changed,
-        // otherwise we'd zero its baseline mid-stream.
-        let changed = app.iface_name.as_deref() != Some(p.name.as_str());
-        app.iface_name = Some(p.name.clone());
-        app.iface_kind = p.kind;
-        if changed {
-            app.traffic = traffic::TrafficSampler::new(p.name);
-        }
-    } else {
-        app.iface_name = None;
-        app.iface_kind = IfaceKind::Other;
-        app.traffic = traffic::TrafficSampler::without_iface();
-    }
+fn spawn_refresh_iface(tx: mpsc::Sender<Msg>) {
+    tokio::spawn(async move {
+        let picked = nm::iface::detect_iface().await;
+        let _ = tx.send(Msg::IfaceRefreshed(picked)).await;
+    });
 }
 
 fn spawn_scan(tx: mpsc::Sender<Msg>) {

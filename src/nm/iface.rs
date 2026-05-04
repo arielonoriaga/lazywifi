@@ -280,6 +280,16 @@ mod tests {
     }
 
     #[test]
+    fn from_proc_name_classifies() {
+        assert_eq!(IfaceKind::from_proc_name("wlan0"), IfaceKind::Wifi);
+        assert_eq!(IfaceKind::from_proc_name("wlp3s0"), IfaceKind::Wifi);
+        assert_eq!(IfaceKind::from_proc_name("eth0"), IfaceKind::Ethernet);
+        assert_eq!(IfaceKind::from_proc_name("enp0s31f6"), IfaceKind::Ethernet);
+        assert_eq!(IfaceKind::from_proc_name("tun0"), IfaceKind::Other);
+        assert_eq!(IfaceKind::from_proc_name("lo"), IfaceKind::Other);
+    }
+
+    #[test]
     fn parse_first_en_iface_works() {
         let s = "  lo: 0\n  enp0s31f6: 0\n  wlp3s0: 0\n";
         assert_eq!(parse_first_en_iface(s).as_deref(), Some("enp0s31f6"));
