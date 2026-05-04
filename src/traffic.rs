@@ -68,6 +68,9 @@ impl TrafficSampler {
 /// Format: two header lines, then rows like
 /// `  iface: rx_bytes rx_packets ... tx_bytes tx_packets ...`
 /// (16 numeric fields after the iface label; rx_bytes = field[0], tx_bytes = field[8]).
+///
+/// Counter width: u64 on 64-bit Linux; 32-bit kernels wrap at 4GB —
+/// under-reports across wrap, not fixed here.
 pub fn parse_proc_net_dev(content: &str, iface: &str) -> Option<(u64, u64)> {
     for line in content.lines() {
         let trimmed = line.trim_start();

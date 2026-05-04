@@ -1,4 +1,6 @@
-use crate::nm::Network;
+use std::collections::HashMap;
+
+use crate::nm::{Network, SavedProfile};
 
 #[derive(Debug, Clone)]
 pub enum Mode {
@@ -47,6 +49,13 @@ pub struct App {
     pub qr_cache: Option<(String, String)>,
     pub mode: Mode,
     pub is_connecting: bool,
+    pub saved_profiles: Vec<SavedProfile>,
+    /// In-memory only; lost on app exit. v1 acceptable — no persistent
+    /// secret store. Populated when user enters a password and connect
+    /// succeeds, used by QR generation for protected networks.
+    pub password_cache: HashMap<String, String>,
+    /// Last traffic error string (for L2: only stomp status on transitions).
+    pub last_traffic_error: Option<String>,
 }
 
 impl App {
@@ -67,6 +76,21 @@ impl App {
             qr_cache: None,
             mode: Mode::Normal,
             is_connecting: false,
+            saved_profiles: Vec::new(),
+            password_cache: HashMap::new(),
+            last_traffic_error: None,
+        }
+    }
+
+    /// Mem-replace the password prompt out of `app.mode`, then explicitly
+    /// clear the extracted buffer so the cleared bytes apply to the actual
+    /// allocation rather than a no-op on a value about to be dropped wholesale.
+    pub fn cancel_password_prompt(&mut self) {
+        if let Mode::PasswordPrompt { mut buffer, .. } =
+            std::mem::replace(&mut self.mode, Mode::Normal)
+        {
+            buffer.clear();
+            drop(buffer);
         }
     }
 

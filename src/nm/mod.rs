@@ -5,6 +5,7 @@ pub mod saved;
 pub mod scan;
 
 pub use connect::{connect, forget};
+pub use saved::{name_for_ssid, SavedProfile};
 pub use scan::scan;
 
 #[derive(Debug, Clone)]

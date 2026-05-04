@@ -24,9 +24,11 @@ pub async fn disconnect(_ssid: &str) -> Result<()> {
     Err(anyhow!("nm::disconnect not implemented"))
 }
 
-pub async fn forget(ssid: &str) -> Result<()> {
+/// Delete a saved NM profile by connection NAME (not SSID — caller resolves
+/// the NAME from the saved-profile list, since they may diverge after rename).
+pub async fn forget(name: &str) -> Result<()> {
     let output = Command::new("nmcli")
-        .args(["con", "delete", ssid])
+        .args(["con", "delete", name])
         .output()
         .await
         .map_err(|e| anyhow!("failed to spawn nmcli: {e}"))?;
