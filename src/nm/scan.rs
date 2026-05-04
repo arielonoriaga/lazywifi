@@ -62,6 +62,7 @@ mod tests {
     fn prof(name: &str, ssid: &str) -> SavedProfile {
         SavedProfile {
             name: name.into(),
+            uuid: format!("uuid-{name}"),
             ssid: ssid.into(),
         }
     }
