@@ -20,7 +20,7 @@ use ratatui::Terminal;
 use tokio::sync::mpsc;
 use tokio::time::interval;
 
-use crate::app::{App, Mode, Pane, Tab};
+use crate::app::{App, Mode, Pane, PromptPurpose, QrTrigger, Tab};
 use crate::keys::{key_to_action, KeyAction};
 use crate::nm::iface::PickedIface;
 use crate::nm::{name_for_ssid, ConnProfile, SavedProfile};
@@ -159,19 +159,45 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                             && matches!(key.code, KeyCode::Char('c'));
                         match key.code {
                             KeyCode::Esc => {
+                                let label = match &app.mode {
+                                    Mode::PasswordPrompt { purpose: PromptPurpose::Qr, .. } => "qr",
+                                    _ => "connect",
+                                };
                                 app.cancel_password_prompt();
-                                app.status = "connect: cancelled".into();
+                                app.status = format!("{label}: cancelled");
                             }
                             _ if ctrl_c => {
+                                let label = match &app.mode {
+                                    Mode::PasswordPrompt { purpose: PromptPurpose::Qr, .. } => "qr",
+                                    _ => "connect",
+                                };
                                 app.cancel_password_prompt();
-                                app.status = "connect: cancelled".into();
+                                app.status = format!("{label}: cancelled");
                             }
                             KeyCode::Enter => {
-                                let (ssid, buffer) = match std::mem::replace(&mut app.mode, Mode::Normal) {
-                                    Mode::PasswordPrompt { ssid, buffer } => (ssid, buffer),
+                                let (ssid, buffer, purpose) = match std::mem::replace(&mut app.mode, Mode::Normal) {
+                                    Mode::PasswordPrompt { ssid, buffer, purpose } => (ssid, buffer, purpose),
                                     _ => unreachable!(),
                                 };
-                                start_connect(&mut app, &tx, ssid, Some(buffer), terminal)?;
+                                match purpose {
+                                    PromptPurpose::Connect => {
+                                        start_connect(&mut app, &tx, ssid, Some(buffer), terminal)?;
+                                    }
+                                    PromptPurpose::Qr => {
+                                        // Cache password (in-memory only) so subsequent QR or
+                                        // connect skips the prompt, then render the QR locally.
+                                        let security = app
+                                            .networks
+                                            .iter()
+                                            .find(|n| n.ssid == ssid)
+                                            .map(|n| n.security.clone())
+                                            .unwrap_or_default();
+                                        if !buffer.is_empty() {
+                                            app.password_cache.insert(ssid.clone(), buffer.clone());
+                                        }
+                                        generate_qr(&mut app, &ssid, &security, Some(&buffer));
+                                    }
+                                }
                             }
                             KeyCode::Backspace => {
                                 if let Mode::PasswordPrompt { buffer, .. } = &mut app.mode {
@@ -228,6 +254,7 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                                             app.mode = Mode::PasswordPrompt {
                                                 ssid: ssid.clone(),
                                                 buffer: String::new(),
+                                                purpose: PromptPurpose::Connect,
                                             };
                                             app.status = format!("password for {ssid}");
                                         }
@@ -273,27 +300,17 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                                 }
                             }
                         }
-                        KeyAction::Qr => {
-                            if let Some(n) = app.current() {
-                                let ssid = n.ssid.clone();
-                                let security = n.security.clone();
-                                let password = app.password_cache.get(&ssid).cloned();
-                                match qr::wifi_qr(&ssid, &security, password.as_deref()) {
-                                    Ok(ansi) => {
-                                        app.qr_cache = Some((ssid.clone(), ansi));
-                                        app.tab = Tab::Qr;
-                                        app.status = if qr::is_open(&security) {
-                                            format!("QR shown for {ssid}")
-                                        } else {
-                                            format!("QR shown for {ssid} (cached password)")
-                                        };
-                                    }
-                                    Err(e) => app.status = format!("{e}"),
-                                }
-                            } else {
+                        KeyAction::Qr => match app.qr_trigger() {
+                            QrTrigger::NoSelection => {
                                 app.status = "qr: no network selected".into();
                             }
-                        }
+                            QrTrigger::Generate { ssid, security, password } => {
+                                generate_qr(&mut app, &ssid, &security, password.as_deref());
+                            }
+                            QrTrigger::Prompt { .. } => {
+                                app.start_qr_prompt();
+                            }
+                        },
                         KeyAction::CycleTab => {
                             app.cycle_tab();
                             // Trigger eager refresh on entry.
@@ -559,6 +576,29 @@ fn start_connect<B: ratatui::backend::Backend>(
             .await;
     });
     Ok(())
+}
+
+/// Generate a QR for `ssid`/`security` using `password`, update caches/status,
+/// switch to the QR tab on success, and stash error text inline on failure.
+fn generate_qr(app: &mut App, ssid: &str, security: &str, password: Option<&str>) {
+    match qr::wifi_qr(ssid, security, password) {
+        Ok(ansi) => {
+            app.qr_cache = Some((ssid.to_string(), ansi));
+            app.qr_error = None;
+            app.tab = Tab::Qr;
+            app.status = if qr::is_open(security) {
+                format!("QR shown for {ssid}")
+            } else {
+                format!("QR shown for {ssid} (cached password)")
+            };
+        }
+        Err(e) => {
+            let s = e.to_string();
+            app.qr_error = Some(s.clone());
+            app.tab = Tab::Qr;
+            app.status = s;
+        }
+    }
 }
 
 fn setup_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>> {

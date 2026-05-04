@@ -34,7 +34,7 @@ pub fn key_to_action(key: KeyEvent) -> KeyAction {
         KeyCode::Char('r') => KeyAction::Rescan,
         KeyCode::Char('c') => KeyAction::Connect,
         KeyCode::Char('d') => KeyAction::Forget,
-        KeyCode::Char('Q') => KeyAction::Qr,
+        KeyCode::Char('s') => KeyAction::Qr,
         KeyCode::Char('w') => KeyAction::ToggleWifiRadio,
         KeyCode::Char('u') => KeyAction::ConnUp,
         KeyCode::Char('D') => KeyAction::ConnDown,

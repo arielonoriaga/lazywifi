@@ -53,7 +53,7 @@ cargo install --path . --locked
 | `r`   | Rescan                       |
 | `c`   | Connect                      |
 | `d`   | Forget                       |
-| `Q`   | QR panel for selected SSID   |
+| `s`   | Share (QR) for selected SSID |
 | `w`   | Toggle wifi radio            |
 
 ### Connections tab

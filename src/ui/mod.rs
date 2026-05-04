@@ -39,9 +39,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
 
     match &app.mode {
-        Mode::PasswordPrompt { ssid, buffer } => {
+        Mode::PasswordPrompt { ssid, buffer, purpose } => {
             let masked: String = "\u{2022}".repeat(buffer.chars().count());
-            prompt::draw(f, app, f.area(), ssid, &masked);
+            prompt::draw(f, app, f.area(), ssid, &masked, *purpose);
         }
         Mode::ConfirmDelete { name } => {
             confirm::draw(f, app, f.area(), name);
@@ -121,7 +121,7 @@ fn render_hint(f: &mut Frame, _app: &App, area: ratatui::layout::Rect) {
     spans.push(sep.clone());
     spans.extend(pair("u/D/x", "up/down/del"));
     spans.push(sep.clone());
-    spans.extend(pair("Q", "qr"));
+    spans.extend(pair("s", "share"));
     spans.push(sep.clone());
     spans.extend(pair("Tab", "cycle"));
     spans.push(sep);

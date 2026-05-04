@@ -220,12 +220,37 @@ fn render_qr(f: &mut Frame, app: &App, area: Rect, block: Block) {
             .fg(theme::ACCENT)
             .add_modifier(Modifier::BOLD),
     ));
-    let txt = match (app.current(), &app.qr_cache) {
-        (Some(n), Some((ssid, ansi))) if ssid == &n.ssid => ansi.clone(),
-        (Some(n), _) => format!("press Q to generate QR for {}", n.ssid),
-        (None, _) => "(no network selected)".into(),
+    let dim = Style::default().fg(theme::UNFOCUSED);
+    let err = Style::default().fg(theme::ERR).add_modifier(Modifier::BOLD);
+    let val = Style::default().fg(theme::VALUE);
+    let key = Style::default().fg(theme::KEY).add_modifier(Modifier::BOLD);
+
+    let lines: Vec<Line> = match (app.current(), &app.qr_cache) {
+        (Some(n), Some((ssid, ansi))) if ssid == &n.ssid => ansi
+            .lines()
+            .map(|l| Line::from(l.to_string()))
+            .collect(),
+        (Some(n), _) => {
+            let mut v: Vec<Line> = Vec::new();
+            v.push(Line::from(""));
+            if let Some(e) = &app.qr_error {
+                v.push(Line::from(Span::styled(e.clone(), err)));
+                v.push(Line::from(""));
+            }
+            v.push(Line::from(Span::styled("no QR yet", dim)));
+            v.push(Line::from(vec![
+                Span::styled("press ", val),
+                Span::styled("s", key),
+                Span::styled(format!(" to generate for {}", n.ssid), val),
+            ]));
+            v
+        }
+        (None, _) => vec![Line::from(Span::styled(
+            "(no network selected)",
+            dim,
+        ))],
     };
-    f.render_widget(Paragraph::new(txt).block(block), area);
+    f.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 fn render_traffic(f: &mut Frame, app: &App, area: Rect, block: Block) {

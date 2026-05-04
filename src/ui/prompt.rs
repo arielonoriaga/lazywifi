@@ -5,9 +5,16 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
 use super::theme;
-use crate::app::App;
+use crate::app::{App, PromptPurpose};
 
-pub fn draw(f: &mut Frame, app: &App, area: Rect, ssid: &str, masked_buffer: &str) {
+pub fn draw(
+    f: &mut Frame,
+    app: &App,
+    area: Rect,
+    ssid: &str,
+    masked_buffer: &str,
+    purpose: PromptPurpose,
+) {
     let area = centered(60, 25, area);
     f.render_widget(Clear, area);
 
@@ -24,6 +31,10 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, ssid: &str, masked_buffer: &st
         ),
     ]);
 
+    let action_label = match purpose {
+        PromptPurpose::Connect => " connect  ",
+        PromptPurpose::Qr => " generate QR  ",
+    };
     let hint = Line::from(vec![
         Span::raw(" "),
         Span::styled(
@@ -32,7 +43,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, ssid: &str, masked_buffer: &st
                 .fg(theme::KEY)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" connect  ", Style::default().fg(theme::VALUE)),
+        Span::styled(action_label, Style::default().fg(theme::VALUE)),
         Span::styled(
             "Esc",
             Style::default()
@@ -54,7 +65,10 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, ssid: &str, masked_buffer: &st
         ),
         Span::raw(" "),
         Span::styled(
-            "Connect to ",
+            match purpose {
+                PromptPurpose::Connect => "Connect to ",
+                PromptPurpose::Qr => "Password for QR — ",
+            },
             Style::default()
                 .fg(theme::ACCENT)
                 .add_modifier(Modifier::BOLD),

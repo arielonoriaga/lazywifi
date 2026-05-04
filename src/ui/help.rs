@@ -26,7 +26,7 @@ const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("r", "rescan"),
             ("c", "connect"),
             ("d", "forget"),
-            ("Q", "QR panel"),
+            ("s", "share (QR)"),
             ("w", "toggle wifi radio"),
         ],
     ),

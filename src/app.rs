@@ -3,12 +3,37 @@ use std::time::Instant;
 
 use crate::nm::{ConnProfile, IfaceKind, Network, SavedProfile};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptPurpose {
+    Connect,
+    Qr,
+}
+
 #[derive(Debug, Clone)]
 pub enum Mode {
     Normal,
-    PasswordPrompt { ssid: String, buffer: String },
+    PasswordPrompt {
+        ssid: String,
+        buffer: String,
+        purpose: PromptPurpose,
+    },
     /// Yes/no overlay for destructive connection profile actions.
     ConfirmDelete { name: String },
+}
+
+/// Outcome of pressing the QR key on the currently selected network.
+/// Pure state classification — caller performs the I/O (render or prompt).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QrTrigger {
+    NoSelection,
+    Generate {
+        ssid: String,
+        security: String,
+        password: Option<String>,
+    },
+    Prompt {
+        ssid: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +93,9 @@ pub struct App {
     pub traffic_last: crate::traffic::TrafficStats,
     pub traffic_history: VecDeque<(u64, u64)>,
     pub qr_cache: Option<(String, String)>,
+    /// Last QR generation error for inline render in QR pane. Cleared on
+    /// successful generation or when user navigates to a different SSID.
+    pub qr_error: Option<String>,
     pub mode: Mode,
     pub is_connecting: bool,
     pub saved_profiles: Vec<SavedProfile>,
@@ -116,6 +144,7 @@ impl App {
             traffic_last: crate::traffic::TrafficStats::default(),
             traffic_history: VecDeque::with_capacity(TRAFFIC_HISTORY_CAP),
             qr_cache: None,
+            qr_error: None,
             mode: Mode::Normal,
             is_connecting: false,
             saved_profiles: Vec::new(),
@@ -156,6 +185,42 @@ impl App {
         }
     }
 
+    /// Pure helper: classify the QR keypress outcome without mutating state.
+    /// `Generate` for open networks or those with a cached password;
+    /// `Prompt` for protected networks lacking cached password;
+    /// `NoSelection` when the wifi list cursor points at nothing.
+    pub fn qr_trigger(&self) -> QrTrigger {
+        let Some(n) = self.current() else {
+            return QrTrigger::NoSelection;
+        };
+        let ssid = n.ssid.clone();
+        let security = n.security.clone();
+        if crate::qr::is_open(&security) {
+            return QrTrigger::Generate { ssid, security, password: None };
+        }
+        match self.password_cache.get(&ssid).cloned() {
+            Some(pw) if !pw.is_empty() => QrTrigger::Generate {
+                ssid,
+                security,
+                password: Some(pw),
+            },
+            _ => QrTrigger::Prompt { ssid },
+        }
+    }
+
+    /// Enter `Mode::PasswordPrompt` for the QR flow. No-op if list is empty.
+    pub fn start_qr_prompt(&mut self) {
+        if let Some(n) = self.current() {
+            let ssid = n.ssid.clone();
+            self.mode = Mode::PasswordPrompt {
+                ssid: ssid.clone(),
+                buffer: String::new(),
+                purpose: PromptPurpose::Qr,
+            };
+            self.status = format!("password for QR — {ssid}");
+        }
+    }
+
     pub fn set_networks(&mut self, list: Vec<Network>) {
         let prev_ssid = self.networks.get(self.selected).map(|n| n.ssid.clone());
         self.networks = list;
@@ -179,6 +244,7 @@ impl App {
             return;
         }
         self.selected = (self.selected + 1) % self.networks.len();
+        self.qr_error = None;
     }
 
     pub fn prev_list(&mut self) {
@@ -190,6 +256,7 @@ impl App {
         } else {
             self.selected -= 1;
         }
+        self.qr_error = None;
     }
 
     pub fn next_conn(&mut self) {
@@ -438,6 +505,89 @@ mod tests {
         app.apply_iface_refresh(None);
         assert!(app.iface_name.is_none());
         assert_eq!(app.iface_kind, IfaceKind::Other);
+    }
+
+    #[test]
+    fn qr_trigger_no_selection_when_list_empty() {
+        let app = App::new();
+        assert_eq!(app.qr_trigger(), QrTrigger::NoSelection);
+    }
+
+    #[test]
+    fn qr_trigger_generate_for_open_network() {
+        let mut app = App::new();
+        app.networks = vec![Network {
+            ssid: "open".into(),
+            signal: 80,
+            security: "".into(),
+            in_use: false,
+            saved: None,
+        }];
+        match app.qr_trigger() {
+            QrTrigger::Generate { ssid, password, .. } => {
+                assert_eq!(ssid, "open");
+                assert!(password.is_none());
+            }
+            other => panic!("expected Generate, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn qr_trigger_prompt_for_protected_no_cache() {
+        let mut app = App::new();
+        app.networks = vec![net("locked")];
+        match app.qr_trigger() {
+            QrTrigger::Prompt { ssid } => assert_eq!(ssid, "locked"),
+            other => panic!("expected Prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn qr_trigger_generate_for_protected_with_cached_password() {
+        let mut app = App::new();
+        app.networks = vec![net("home")];
+        app.password_cache.insert("home".into(), "hunter2".into());
+        match app.qr_trigger() {
+            QrTrigger::Generate { ssid, password, .. } => {
+                assert_eq!(ssid, "home");
+                assert_eq!(password.as_deref(), Some("hunter2"));
+            }
+            other => panic!("expected Generate, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn start_qr_prompt_transitions_to_password_prompt_with_qr_purpose() {
+        let mut app = App::new();
+        app.networks = vec![net("locked")];
+        app.start_qr_prompt();
+        match &app.mode {
+            Mode::PasswordPrompt { ssid, buffer, purpose } => {
+                assert_eq!(ssid, "locked");
+                assert!(buffer.is_empty());
+                assert_eq!(*purpose, PromptPurpose::Qr);
+            }
+            other => panic!("expected PasswordPrompt(Qr), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn start_qr_prompt_noop_on_empty_list() {
+        let mut app = App::new();
+        app.start_qr_prompt();
+        assert!(matches!(app.mode, Mode::Normal));
+    }
+
+    #[test]
+    fn cancel_password_prompt_clears_qr_purpose_too() {
+        let mut app = App::new();
+        app.mode = Mode::PasswordPrompt {
+            ssid: "x".into(),
+            buffer: "abc".into(),
+            purpose: PromptPurpose::Qr,
+        };
+        app.cancel_password_prompt();
+        assert!(matches!(app.mode, Mode::Normal));
     }
 
     #[test]
