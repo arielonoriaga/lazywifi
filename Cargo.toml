@@ -1,0 +1,19 @@
+[package]
+name = "lazywifi"
+version = "0.1.0"
+edition = "2021"
+description = "TUI for managing wifi via NetworkManager, inspired by lazygit/lazydocker"
+license = "MIT"
+
+[dependencies]
+ratatui = "0.29"
+crossterm = { version = "0.28", features = ["event-stream"] }
+tokio = { version = "1", features = ["rt-multi-thread", "process", "time", "macros", "sync"] }
+qrcode = "0.14"
+anyhow = "1"
+futures = "0.3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
