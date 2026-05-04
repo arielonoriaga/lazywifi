@@ -27,7 +27,7 @@ use crate::keys::{key_to_action, KeyAction};
 const TICK: Duration = Duration::from_millis(250);
 
 enum Msg {
-    ScanDone(Result<Vec<nm::Network>>),
+    ScanDone(Result<(Vec<nm::Network>, Option<String>)>),
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -208,10 +208,13 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
             }
             Some(msg) = rx.recv() => {
                 match msg {
-                    Msg::ScanDone(Ok(list)) => {
+                    Msg::ScanDone(Ok((list, warning))) => {
                         let n = list.len();
                         app.set_networks(list);
-                        app.status = format!("found {n} networks");
+                        app.status = match warning {
+                            Some(w) => format!("found {n} networks ({w})"),
+                            None => format!("found {n} networks"),
+                        };
                     }
                     Msg::ScanDone(Err(e)) => {
                         app.status = format!("scan failed: {e}");

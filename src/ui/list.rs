@@ -1,5 +1,6 @@
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState};
 use ratatui::Frame;
 
@@ -16,9 +17,20 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
             } else {
                 '#'
             };
-            let mark = if n.in_use { '*' } else { ' ' };
-            let line = format!("{mark} {bars} {lock} {:>3}%  {}", n.signal, n.ssid);
-            ListItem::new(line)
+            let saved_mark = if n.saved == Some(true) { '*' } else { ' ' };
+            let prefix = if n.in_use { '>' } else { ' ' };
+            let line = format!(
+                "{prefix} {saved_mark} {bars} {lock} {:>3}%  {}",
+                n.signal, n.ssid
+            );
+            let style = if n.in_use {
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            ListItem::new(Line::from(Span::styled(line, style)))
         })
         .collect();
 

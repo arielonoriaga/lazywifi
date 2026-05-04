@@ -1,6 +1,7 @@
 pub mod connect;
 pub mod iface;
 pub mod parse;
+pub mod saved;
 pub mod scan;
 
 pub use connect::{connect, forget};
