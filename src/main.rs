@@ -101,8 +101,18 @@ async fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> Result
                             }
                         }
                         KeyAction::Qr => {
-                            app.tab = Tab::Qr;
-                            app.status = "qr: not implemented (stub render)".into();
+                            if let Some(n) = app.current() {
+                                let ssid = n.ssid.clone();
+                                let security = n.security.clone();
+                                let ansi = qr::wifi_qr(&ssid, &security, None);
+                                app.qr_cache = Some((ssid.clone(), ansi));
+                                app.tab = Tab::Qr;
+                                app.status = format!(
+                                    "QR shown for {ssid} — password unknown, edit to add"
+                                );
+                            } else {
+                                app.status = "qr: no network selected".into();
+                            }
                         }
                         KeyAction::CycleTab => app.cycle_tab(),
                         KeyAction::ToggleHelp => app.show_help = !app.show_help,

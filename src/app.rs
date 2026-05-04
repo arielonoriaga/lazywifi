@@ -38,6 +38,7 @@ pub struct App {
     pub is_scanning: bool,
     pub traffic: crate::traffic::TrafficSampler,
     pub traffic_last: crate::traffic::TrafficStats,
+    pub qr_cache: Option<(String, String)>,
 }
 
 impl App {
@@ -55,6 +56,7 @@ impl App {
             is_scanning: false,
             traffic,
             traffic_last: crate::traffic::TrafficStats::default(),
+            qr_cache: None,
         }
     }
 

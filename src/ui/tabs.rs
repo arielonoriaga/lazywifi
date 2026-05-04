@@ -44,9 +44,10 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
             f.render_widget(Paragraph::new(txt).block(body_block), body_area);
         }
         Tab::Qr => {
-            let txt = match app.current() {
-                Some(n) => format!("QR for {} — not implemented (stub)", n.ssid),
-                None => "(no network selected)".into(),
+            let txt = match (app.current(), &app.qr_cache) {
+                (Some(n), Some((ssid, ansi))) if ssid == &n.ssid => ansi.clone(),
+                (Some(n), _) => format!("press Q to generate QR for {}", n.ssid),
+                (None, _) => "(no network selected)".into(),
             };
             f.render_widget(Paragraph::new(txt).block(body_block), body_area);
         }
